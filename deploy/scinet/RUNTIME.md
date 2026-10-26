@@ -373,13 +373,37 @@ Mode `0600`: it holds `SECRET_KEY` and `DB_PASSWORD`.
 | `SECURE_PROXY_SSL_HEADER_VALUE` | value that means "client used https" | `https` | no |
 | `CSRF_TRUSTED_ORIGINS` | scheme-qualified origins accepted on POST | `https://healthdatanexus.scinet.utoronto.ca` | no |
 | `SESSION_COOKIE_SECURE` | mark the session cookie `Secure` | `True` | no |
+| `CSRF_COOKIE_SECURE` | mark the CSRF cookie `Secure` | `True` | no |
 | `SESSION_COOKIE_AGE` | session lifetime, seconds | `43200` | no |
+| `SECURE_HSTS_SECONDS` | HSTS `max-age`; `0` sends no header | `300` to start | no |
+| `SECURE_HSTS_INCLUDE_SUBDOMAINS` | add `includeSubDomains` | `False` | no |
+| `SECURE_HSTS_PRELOAD` | add `preload` | `False` | no |
 
 `CSRF_TRUSTED_ORIGINS` is not optional here. Without it every POST fails
 Django 4.2's CSRF origin check, because the browser sends
 `Origin: https://healthdatanexus.scinet.utoronto.ca` while the request reaches
 the app over plain HTTP. Verified: login works with it set, and a POST with no
 token still returns 403, so the protection is intact.
+
+`CSRF_COOKIE_SECURE` matters because the CSRF cookie cannot be `HttpOnly` --
+the forms read it -- so `Secure` is the only protection it can have. It
+defaults to whatever `SESSION_COOKIE_SECURE` is, since the two cookies travel
+on the same request over the same scheme; letting them disagree is how the
+live site ended up serving `csrftoken` without `Secure`.
+
+**HSTS is the one header a mistake in which cannot be withdrawn**: a browser
+that has seen it refuses plain HTTP to the host for the full `max-age`, and
+nothing the server sends afterwards shortens that. So it starts at 300s with
+`includeSubDomains` and `preload` off; raise it (86400, then 31536000) only
+once the site is confirmed healthy over HTTPS, and leave `preload` off until
+every subdomain is known to serve HTTPS, because browsers bake preload into
+their shipped lists. `SecurityMiddleware` emits the header only on requests it
+considers secure, so it also depends on `SECURE_PROXY_SSL_HEADER_NAME` above.
+
+Verified behind the nginx front container: `csrftoken` and `sessionid` both
+come back `Secure`, the response carries `Strict-Transport-Security:
+max-age=300` with no `includeSubDomains` or `preload`, login still succeeds
+(302) and a tokenless POST is still 403.
 
 ### Email — no egress
 
@@ -570,11 +594,13 @@ Re-running `loaddemo` resets it, so do this after any demo reload.
    from the repository-root Dockerfile so that changing the SciNet build cannot
    break the GKE image that `cloudbuild.yaml` produces. When dependencies or
    native build steps change at the root, mirror them here.
-3. **`manage.py check --deploy` reports four warnings**, all expected:
-   `SECURE_HSTS_SECONDS` and `SECURE_SSL_REDIRECT` unset (TLS and redirection
-   are SciNet's job, upstream of us), `CSRF_COOKIE_SECURE` unset (the session
-   cookie is `Secure`; the CSRF cookie has to be readable by the form), and a
+3. **`manage.py check --deploy` reports four warnings**, all expected and all
+   deliberate: `W005` (`includeSubDomains` not set) and `W021` (`preload` not
+   set) are the conservative HSTS choice described in §3; `W008`
+   (`SECURE_SSL_REDIRECT`) is SciNet's job upstream of us; `W009` is a
    `SECRET_KEY` length warning that applies only to the smoke-test key.
+   `W004` (HSTS) and `W016` (CSRF cookie) were in this list and are now fixed.
+   Do not "fix" W005 or W021 without reading the HSTS note first.
 4. **No custom MIME types.** Production includes
    `deploy/common/etc/nginx/custom-mime.types`, which maps ~100 physiological
    data extensions to `application/octet-stream`. The pilot config omits it, so
@@ -813,30 +839,69 @@ What it does that is easy to get wrong by hand:
 `--code-from <range>` adds the application-code overlay described below;
 without it the bundle is wheels only. Files under `deploy/` and
 `docker/scinet-wheels/` are filtered out — neither reaches `/code` at runtime.
-### The current bundle
 
-`out/updates/0839d64/` on beyonder, built from `scinet-research-environment`
-commit `0839d64` (current `vm-pilot` head) against base `hdn-portal:3cf54074`,
-with `--code-from 3cf54074..HEAD`:
+`--no-package --code-from <range>` builds a **code-only** bundle: no wheel is
+built and nothing is installed, so a change with no package side ships on its
+own and the blast radius is visible in the file list. The layer then asserts
+that the overlaid `.py` files byte-compile, instead of importing a package it
+did not install. Those bundles land in `out/updates/code-<portal-sha>/`.
+
+### Current bundles
+
+Two, built against the same base `hdn-portal:3cf54074` and deliberately kept
+apart so that what each one changes is obvious from its contents.
+
+#### Staging — `out/updates/bb28f67/` (88 KB)
+
+`scinet-research-environment` commit `bb28f67` ("docs: broker runbook, example
+config, and the cluster test plan"), which carries the login-node broker
+transport and the Django proxy view, plus the `SCINET_*` passthrough fix.
 
 ```
-d84c907cc8fab01a73848796232a6d3e472bb1bba430ba78f0a6bee310d69744  Containerfile
-e003a1ba9040331f565c68d4a7e759d31d09244f4321cb205d0d0933f74222ae  MANIFEST
-869d707e18540863ff5fa0cf84c088f0e4db48079a563e83c8accf8a29fc5561  physionet-code-d196a1b0.tar.gz
-cd2b07fab9891137892ce32089e45fa71ce8b7fe3894df4b3a01555c6b24ff1e  wheels/scinet_research_environment-0.1.0-py3-none-any.whl
+d230b91e8ef971b3f57363d364dcef4785915b4e82f21eead8a9d2987b34fd90  Containerfile
+10d4060f5744eca9b212d346b0aa02088665b1237f0a5cde88bcb21daaefa0f1  MANIFEST
+83993671c7b4715eba599fa193ce71a032b920ac049cefeb57147fc6a9ba0314  physionet-code-9935ba86.tar.gz
+e2b5a50e1af95b88e36ce5ee9ddb6393102bed961122be6dd3093d4f6f3fa105  wheels/scinet_research_environment-0.1.0-py3-none-any.whl
 ```
 
-**80 KB against 235 MB for the image.** It carries the current Slurm package
-plus the `SCINET_*` passthrough fix in `settings/base.py`.
+For the **localhost-only staging portal, not production.** See the known
+issue below before turning the flag on.
 
-Not deployed: the flag stays off until the full workbench loop works, so
-there is no hurry. It is also not urgent for correctness — with
-`ENABLE_LOCAL_RESEARCH_ENVIRONMENTS=False` the running portal is unaffected.
+#### Production — `out/updates/code-7eb6425c/` (32 KB)
 
-Apply it on the VM:
+Code only: no package is installed or upgraded, so the research-environment
+flag stays off and nothing about workbenches changes.
+
+```
+c94cc2e1b3a300302d35cc61fcdd190cf81c74a97ec6e1af6b9d31f90c281f08  Containerfile
+130861827252f7d7ea9f4285df3307c72812768800a889babd6d77cd1cd75447  MANIFEST
+29e56cbb07fa8a7f195faaf2d3d4ee00101732bd1d2028627ca8f0be925ea072  physionet-code-7eb6425c.tar.gz
+```
+
+**What it changes, and nothing else:** one file,
+`physionet-django/physionet/settings/base.py`.
+
+- `csrftoken` is now sent with `Secure` (`CSRF_COOKIE_SECURE`, defaulting to
+  `SESSION_COOKIE_SECURE`, which is already `True`)
+- `Strict-Transport-Security: max-age=300` is sent, with no
+  `includeSubDomains` and no `preload` (`SECURE_HSTS_SECONDS=300`)
+- it also carries the `SCINET_*` passthrough fix, which is **inert** while
+  `ENABLE_LOCAL_RESEARCH_ENVIRONMENTS=False`: with the flag off nothing is
+  forwarded and no `SCINET_*` setting is defined at all
+
+The env file needs `CSRF_COOKIE_SECURE=True` and `SECURE_HSTS_SECONDS=300`
+added; both default safely, so the bundle alone changes no behaviour until
+they are set. Rolling back is the old tag, or dropping those two variables.
+
+Verified: builds with `docker build --network none`, its byte-compile check
+passes, and on the result `CSRF_COOKIE_SECURE`/`SESSION_COOKIE_SECURE` are
+`True`, HSTS is 300 with both flags off, the scinet app is absent from
+`INSTALLED_APPS`, and the package is untouched.
+
+#### Applying either
 
 ```sh
-cd /data/hdn/update/0839d64        # wherever the bundle landed
+cd /data/hdn/update/<bundle>
 sha256sum -c SHA256SUMS
 podman build -t hdn-portal:3cf54074-u1 .
 ```
@@ -844,56 +909,57 @@ podman build -t hdn-portal:3cf54074-u1 .
 `podman build .` finds `Containerfile` by itself; docker needs
 `-f Containerfile`. Pass `--build-arg BASE=...` to layer onto a different base
 than the one recorded in the file. Then point the web, worker and init units
-at the new tag, **re-run the init job** (the Slurm app ships two migrations
-and its own CSS), and restart. The old tag stays on disk, so rollback is
+at the new tag, re-run the init job if the bundle touches migrations, static
+files or the theme, and restart. The old tag stays on disk, so rollback is
 editing the tag back and restarting, with no transfer.
 
 > **The generated Containerfile uses `pip install --force-reinstall`, and that
 > is load-bearing.** This package's version string stays `0.1.0` from commit
 > to commit, so a plain `pip install` finds the requirement already satisfied
 > and leaves the *old* code installed. The update then builds, deploys and
-> verifies cleanly while changing nothing. Caught here only because the test
-> asserted a new field was reachable and got `AttributeError`; the first two
-> bundles were built before the fix and have been deleted rather than left
-> around to be deployed.
+> verifies cleanly while changing nothing. Caught only because a test asserted
+> a new field was reachable and got `AttributeError`.
 
 Note that two commits with identical code still produce different wheel
 checksums, because `SOURCE_DATE_EPOCH` is the commit's own timestamp. The
 guarantee is one bundle per commit, not one per content.
 
-Verified end to end on the build host, building the bundle with
-`docker build --network none` on top of `hdn-portal:3cf54074`:
+#### Known issue in the staging bundle: the dashboard 500s when the broker is down
 
-- the package is genuinely upgraded (`SciNetConfig` has 16 fields, including
-  `jupyter_venv` and `sbatch_extra_args`) and the `base.py` overlay applied
-- every `SCINET_*` field reaches the package's config object with the right
-  Python type:
+Tested with the flag on, `SCINET_TRANSPORT=broker` and a valid broker config
+whose broker is unreachable (`https://127.0.0.1:1`, connection refused, with
+throwaway mTLS material so only reachability was wrong). The degraded state is
+only half wired:
 
-| set via env | arrives as | type |
-|---|---|---|
-| `SCINET_SLURM_ACCOUNT=def-pilot` | `'def-pilot'` | str |
-| `SCINET_SCRATCH_ROOT=/scratch/pilot` | `'/scratch/pilot'` | str |
-| `SCINET_JUPYTER_VENV=/project/def-pilot/venvs/jupyter` | `'/project/def-pilot/venvs/jupyter'` | str |
-| `SCINET_SBATCH_EXTRA_ARGS=["--export=NONE","--get-user-env","--account=def-pilot"]` | `['--export=NONE', '--get-user-env', '--account=def-pilot']` | **list** |
-| `SCINET_PORT_RANGE_START=9100` | `9100` | **int** |
-| `SCINET_PORT_RANGE_END=9200` | `9200` | **int** |
-| `SCINET_USE_CONTAINERS=true` | `True` | **bool** |
-| `SCINET_CONTAINER_REGISTRY=registry.example.org/hdn` | `'registry.example.org/hdn'` | str |
-| `SCINET_MODULES={"jupyter":"jupyterlab-apps/1.0"}` | `{'jupyter': 'jupyterlab-apps/1.0'}` | **dict** |
-| (unset) `max_walltime` | `'24:00:00'` | package default |
+| page | result |
+|---|---|
+| `/workbench/` (the main dashboard) | **500** |
+| `/workbench/<id>/status/` (polled by the detail page) | **500** |
+| `/workbench/<id>/` detail | 200, renders "The workbench service is unavailable…" |
+| `/workbench/create/` | 200 |
+| `/workbench/` with no sessions at all | 200 (the broker is never contacted) |
+| rest of the portal (`/`, `/login/`, `/ping/`) | unaffected |
 
-- `SCINET_SBATCH_EXTRA_ARGS=--export=NONE --get-user-env` (plausible, and not
-  JSON) is rejected at startup: *"SCINET_SBATCH_EXTRA_ARGS is a list field, so
-  it must be JSON (for example ["--export=NONE"])"*. This is the case that a
-  "decode anything that looks like JSON" rule would have passed through as a
-  string, which `adapter.py`'s `list(config.sbatch_extra_args)` would then
-  have split into single characters.
-- `SCINET_MODULES=[1,2]` is rejected: *"must be a JSON object ... not list"*
-- a blank value leaves the setting undefined and the package default standing;
-  `[]` sets a genuinely empty list
-- with the flag **off** nothing is forwarded at all (`[]` SCINET settings) and
-  startup succeeds even with a deliberately malformed value present
-- the full §9 flag matrix passes on the updated image: **24 of 24 checks**
+The 500s need a session row to appear, because that is what makes the view
+sync status through the transport:
+
+```
+views.workbench_list  -> services.get_all_environments_for_user (services.py:355)
+views.session_status  -> services.refresh_session_status        (services.py:368)
+                      -> services._sync_session_status          (services.py:385)
+                      -> transport raises SlurmCommandError(127) (transport.py:186)
+```
+
+`workbench_detail` is fine because it wraps the call and consults
+`views._is_service_down()`. That helper already classifies this exact
+exception correctly — confirmed directly: `get_all_environments_for_user`
+raises `SlurmCommandError` with `returncode=127` (`RC_BROKER_UNREACHABLE`) and
+`_is_service_down(exc)` returns `True`. The two views simply never call it, so
+the fix looks like a try/except in each, reusing what is already there.
+
+This is in `scinet-research-environment`, which this workstream does not own.
+It is broker-specific: with `SCINET_TRANSPORT=local` the same call returns
+normally, because `LocalTransport` tolerates a missing `squeue`.
 
 ### Application code is not pip-installable
 
@@ -990,6 +1056,8 @@ tables in §9 and §10.
 | offline layering, generated bundle onto a rebuilt `32554ef1` | 84 KB bundle delivers the Slurm app + wiring, +22 MB, full §9 matrix passes, `manage.py check` clean |
 | `build-update-bundle.sh` reproducibility | two consecutive runs of the same ref give an identical wheel sha256 |
 | every `SCINET_*` field reaches the package config | 10/10 with correct Python types (list/int/bool/dict/str); bad input raises a named `ImproperlyConfigured`; flag off forwards nothing |
+| cookie hardening | `csrftoken` + `sessionid` both `Secure`, `Strict-Transport-Security: max-age=300` (no subdomains/preload), login still 302, tokenless POST still 403 |
+| staging bundle, broker unreachable | detail page and `/workbench/create/` degrade to 200; `/workbench/` and `/status/` **500** — package-side bug, see §10 |
 
 The RAM headroom is the comfortable result: ~430 MB against 3.6 GB leaves room
 for Postgres cache growth and real upload traffic without touching the uWSGI
