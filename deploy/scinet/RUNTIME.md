@@ -740,69 +740,109 @@ Verified on the build host: `docker build --network none` from this image,
 installing a probe wheel with `--no-index`, succeeded; the derived image had
 the new package importable and Django 4.2.30 still intact, and cost **+16 MB**
 versus the 235 MB a full re-ship would have cost.
+### Building a bundle: `deploy/scinet/build-update-bundle.sh`
 
-### A ready-made update bundle
+Bundles are generated, not hand-assembled, because the Slurm package is under
+active development and each of its commits needs a fresh one.
 
-`~/hdn-scinet-build/portal/out/updates/` on beyonder holds a complete, tested
-example: it upgrades a VM running the **earlier** `hdn-portal:32554ef1` to the
-equivalent of `3cf54074`, which means installing the Slurm app and overlaying
-the five physionet-build files that wire it in.
-
-**If the VM is already running `3cf54074` this bundle is unnecessary** — that
-image contains all of it. It is here for a VM that received the earlier
-tarball, and as a worked template for the next update.
-
-```
-out/updates/
-  Containerfile                                               1.2 KB
-  SHA256SUMS                                                  446 B
-  physionet-code-3cf54074.tar.gz                             17.0 KB
-  wheels/scinet_research_environment-0.1.0-py3-none-any.whl   40.7 KB
-  wheels/PyYAML-6.0.1-cp311-...-manylinux2014_x86_64.whl     740.0 KB
-                                                        total 820 KB
+```sh
+deploy/scinet/build-update-bundle.sh <package-ref> [--code-from <git-range>]
 ```
 
+`<package-ref>` is any ref in `scinet-research-environment` — branch, tag or
+sha. It is resolved to a commit and the bundle is built from
+`git archive` of **that commit**, never from a working tree, so what ships is
+always a named commit even while someone is mid-change in that repo (the
+script says so when it notices a dirty tree). Output goes to
+`<build-dir>/out/updates/<short-sha>/`, one directory per commit, so earlier
+bundles stay on disk for rollback.
+
+It runs from the monorepo (it needs the package's git history) and does the
+internet- and linux/amd64-dependent parts over ssh on the build host.
+Overrides: `SCINET_REPO`, `BUILD_HOST` (`local` to run everything locally),
+`BUILD_DIR`, `BASE_IMAGE` (auto-detected when exactly one `hdn-portal:*`
+exists on the build host).
+
+What it does that is easy to get wrong by hand:
+
+- **Builds the wheel with the image's own interpreter**, so the python, ABI
+  and platform tags match the target rather than the build host's.
+- **Ships only the dependencies the base image lacks.** It reads
+  `Requires-Dist` from the freshly built wheel and checks each against the
+  distributions installed in the base image, skipping `extra ==` markers, so
+  a dependency added upstream later is picked up without editing the script.
+  Against `3cf54074` both `django>=4.2` and `pyyaml>=6.0` are already
+  satisfied, so nothing extra ships; against the older `32554ef1` it correctly
+  pulls the PyYAML wheel.
+- **Derives the import name from the wheel's `top_level.txt`** for the
+  generated self-check. The distribution is `scinet-research-environment` but
+  the module is `scinet_environment`; guessing from the distribution name
+  produced a Containerfile whose check failed with `ModuleNotFoundError`.
+- **Makes the wheel reproducible** by passing the commit's own timestamp as
+  `SOURCE_DATE_EPOCH`. Without it setuptools stamps the current time into the
+  zip and the same commit yielded a different sha256 every run, which made the
+  checksum useless for confirming "this is the bundle for that commit".
+  Verified: two consecutive runs of the same ref produce an identical wheel
+  sha256. (`MANIFEST` and `SHA256SUMS` still differ per run — `MANIFEST`
+  records the build time on purpose.)
+- **Refuses a `--code-from` range that deletes files**, since a tar overlay
+  cannot express a deletion, naming the files and telling you to add a
+  `RUN rm` or re-push instead.
+
+`--code-from <range>` adds the application-code overlay described below;
+without it the bundle is wheels only. Files under `deploy/` and
+`docker/scinet-wheels/` are filtered out — neither reaches `/code` at runtime.
+
+### The first bundle
+
+`out/updates/e07e4ea/` on beyonder, built from
+`scinet-research-environment` commit
+`e07e4eafbc94e4084fcaca7a61069c862a3455f4` ("docs: answer the MFA automation
+question with the Alliance robot node") against base `hdn-portal:3cf54074`,
+with `--code-from 32554ef1..HEAD`:
+
 ```
-d2b04aac4d386b172d5b9692e2d2da8de7bfb6c387fa4f801fbf6fb2e6ba4673  wheels/PyYAML-6.0.1-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
-666bb683caffb13173a704dfac761faf87c0cba13c4cc748d24c9350b6274d3e  wheels/scinet_research_environment-0.1.0-py3-none-any.whl
-98eabd585b37e915f07f28c17dc3c8654aa6f9432d8cffa42e5cc0b084ff7644  physionet-code-3cf54074.tar.gz
-177f67e00ebdbc6e3d5aebfec4e268ec805a7b8fc911d18c62d96015cf1e0cd8  Containerfile
+21fdf69c1c890ff06fcb524c4dfd5c875fd6923529bdf60c64efca50f14241ca  Containerfile
+f5f4f41c2acc39ea44bda71a61fd2aa70418879d7196422230c89e090f909656  MANIFEST
+dac45c096f1986e472ad8e8640bef080343fbfee40be5b3eaccf6a13eb972a57  physionet-code-73afe85d.tar.gz
+88bc53cf9c7029b102c2f6b4377b33916da89b53910a5b08938ebcc271cb1a0d  wheels/scinet_research_environment-0.1.0-py3-none-any.whl
 ```
 
-**820 KB against 235 MB**: ~21 minutes of transfer saved at 0.64 MB/s, and
-that is the whole point of the mechanism.
+**84 KB in total, against 235 MB for the image** — about 6 minutes of
+transfer saved per update at 0.64 MB/s.
 
-The wheel is built from the committed `vm-pilot` head
-`e07e4eafbc94e4084fcaca7a61069c862a3455f4`. That repository had uncommitted
-work in its tree when this was built, deliberately excluded — the wheel comes
-from `git archive <commit>`, never from the working tree, so what ships is
-always a named commit.
+Note this particular bundle is **redundant for a VM already running
+`3cf54074`**: that image contains both the package and the wiring. It is kept
+as the worked example and as the upgrade path for a VM still on `32554ef1`.
+It will be superseded as soon as the Slurm workstream lands its changes —
+re-run the script with the new ref.
 
 Apply it on the VM:
 
 ```sh
-cd /data/hdn/update          # wherever the bundle landed
+cd /data/hdn/update/e07e4ea        # wherever the bundle landed
 sha256sum -c SHA256SUMS
 podman build -t hdn-portal:3cf54074-u1 .
 ```
 
-`podman build .` finds `Containerfile` by itself. Docker does not, and needs
-`-f Containerfile`.
+`podman build .` finds `Containerfile` by itself; docker needs
+`-f Containerfile`. Pass `--build-arg BASE=...` to layer onto a different
+base than the one recorded in the file.
 
-Then point the web, worker and init units at `hdn-portal:3cf54074-u1`,
-**re-run the init job** (the Slurm app ships two migrations and its own CSS),
-and restart. The old tag stays on disk, so rollback is editing the tag back
-and restarting — no transfer.
+Then point the web, worker and init units at the new tag, **re-run the init
+job** (the Slurm app ships two migrations and its own CSS), and restart. The
+old tag stays on disk, so rollback is editing the tag back and restarting,
+with no transfer.
 
-Verified: built with `docker build --network none` from a from-scratch rebuild
-of `32554ef1`, confirmed beforehand to lack both `yaml` and the flag. The
-build asserts its own result (`import scinet_environment, yaml` plus a grep
-for the flag) so a broken layer fails the build instead of shipping. Result:
-+22 MB, and on the updated image the full flag-state matrix from §9 passes —
-flag off leaves `/workbench/` at 404 with no scinet tables and an unchanged
-navigation; flag on applies both migrations, serves `/workbench/` 200 to a
-logged-in user with exactly one nav link (zero anonymous), and
-`manage.py check` reports no issues.
+Verified: the generated bundle builds with `docker build --network none` and
+its own self-check passes (`scinet-research-environment (scinet_environment)
+import OK`); the resulting image imports `scinet_environment` and `yaml` and
+carries the wiring. Separately, the same bundle contents built against a
+from-scratch rebuild of `32554ef1` — confirmed beforehand to lack both `yaml`
+and the flag — produced +22 MB and passed the full §9 flag matrix: flag off
+leaves `/workbench/` at 404 with no scinet tables and an unchanged navigation;
+flag on applies both migrations, serves `/workbench/` 200 to a logged-in user
+with exactly one nav link (zero anonymous), and `manage.py check` is clean.
 
 ### Application code is not pip-installable
 
@@ -896,7 +936,8 @@ tables in §9 and §10.
 | `scinet_environment` wired off by default | absent from `INSTALLED_APPS`, `/workbench/` 404, no `scinet*` tables, navigation unchanged |
 | `scinet_environment` importable in the image | `import scinet_environment, yaml` succeeds (installed, just not wired) |
 | offline layering, `docker build --network none` | probe wheel installed with `--no-index`, +16 MB, base image intact |
-| offline layering, real bundle onto a rebuilt `32554ef1` | 820 KB bundle delivers the Slurm app + wiring, +22 MB, full §9 matrix passes, `manage.py check` clean |
+| offline layering, generated bundle onto a rebuilt `32554ef1` | 84 KB bundle delivers the Slurm app + wiring, +22 MB, full §9 matrix passes, `manage.py check` clean |
+| `build-update-bundle.sh` reproducibility | two consecutive runs of the same ref give an identical wheel sha256 |
 
 The RAM headroom is the comfortable result: ~430 MB against 3.6 GB leaves room
 for Postgres cache growth and real upload traffic without touching the uWSGI
