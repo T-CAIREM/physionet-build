@@ -130,9 +130,47 @@ if [ -z "$BASE_IMAGE" ]; then
 fi
 echo "==> base image   : $BASE_IMAGE"
 
+# --- work out the application-code overlay, if any -------------------------
+# Done before naming the destination, because the destination of a code-only
+# bundle is named after the code it carries.
+#
+# deploy/ is excluded from the image by .dockerignore, and
+# docker/scinet-wheels/ is a build-time drop directory whose README and
+# .gitignore mean nothing at runtime -- neither belongs in an overlay.
+not_runtime='^deploy/|^docker/scinet-wheels/'
+files=()
+code_sha=""
+if [ -n "$code_from" ]; then
+    deleted="$(git -C "$portal_repo" diff --diff-filter=D --name-only "$code_from" | grep -vE "$not_runtime" || true)"
+    [ -z "$deleted" ] || die "range deletes files, which a tar overlay cannot express:
+$deleted
+Add an explicit 'RUN rm' to the Containerfile, or re-push the whole image."
+    file_list="$(git -C "$portal_repo" diff --name-only "$code_from" | grep -vE "$not_runtime" || true)"
+    [ -n "$file_list" ] || die "no in-image files changed in $code_from"
+    # Split on newlines only, so a path with spaces survives.
+    _oifs="$IFS"; IFS='
+'; set -f
+    files=( $file_list )
+    IFS="$_oifs"; set +f
+
+    # Name after the last commit that actually touched one of these files, NOT
+    # after HEAD.
+    #
+    # The content comes from `git archive HEAD`, but HEAD moves on every
+    # deploy/-only commit, and overlays exclude deploy/. Six consecutive
+    # documentation commits once left three bundles whose overlays were named
+    # -d39f2f34, -15f86aac and -314a9b74 while all three in fact contained the
+    # code at 38b290da. The natural reading of the filename was wrong every
+    # time, and a consumer reasonably asked why the name changed when the code
+    # had not. This makes the name true.
+    code_sha="$(git -C "$portal_repo" log -1 --format=%h HEAD -- "${files[@]}")"
+    [ -n "$code_sha" ] || code_sha="$(git -C "$portal_repo" rev-parse --short HEAD)"
+fi
+
 if [ -n "$no_package" ]; then
-    # No package commit to name the directory after, so use the portal commit.
-    final_dest="$BUILD_DIR/out/updates/code-$(git -C "$portal_repo" rev-parse --short HEAD)"
+    # No package commit to name the directory after, so use the commit whose
+    # code this carries.
+    final_dest="$BUILD_DIR/out/updates/code-$code_sha"
 else
     final_dest="$BUILD_DIR/out/updates/$short_sha"
 fi
@@ -278,26 +316,17 @@ fi
 # code changes travel as a tar overlay that ADD unpacks over /code.
 code_tar=""
 if [ -n "$code_from" ]; then
-    echo "==> application-code overlay for $code_from"
-    # deploy/ is excluded from the image by .dockerignore, and
-    # docker/scinet-wheels/ is a build-time drop directory whose README and
-    # .gitignore mean nothing at runtime -- neither belongs in an overlay.
-    not_runtime='^deploy/|^docker/scinet-wheels/'
-    deleted="$(git -C "$portal_repo" diff --diff-filter=D --name-only "$code_from" | grep -vE "$not_runtime" || true)"
-    [ -z "$deleted" ] || die "range deletes files, which a tar overlay cannot express:
-$deleted
-Add an explicit 'RUN rm' to the Containerfile, or re-push the whole image."
-    file_list="$(git -C "$portal_repo" diff --name-only "$code_from" | grep -vE "$not_runtime" || true)"
-    [ -n "$file_list" ] || die "no in-image files changed in $code_from"
+    echo "==> application-code overlay for $code_from (code at $code_sha)"
     printf '%s\n' "$file_list" | sed 's/^/    /'
-    # Split on newlines only, so a path with spaces survives.
-    _oifs="$IFS"; IFS='
-'; set -f
-    files=( $file_list )
-    IFS="$_oifs"; set +f
-    head_sha="$(git -C "$portal_repo" rev-parse --short HEAD)"
-    code_tar="physionet-code-$head_sha.tar.gz"
-    git -C "$portal_repo" archive HEAD -o "$tmp/code.tar" -- "${files[@]}"
+    code_tar="physionet-code-$code_sha.tar.gz"
+    # Archive from $code_sha, not HEAD. `git archive` stamps entry mtimes from
+    # the commit, so archiving the same content at a later HEAD produces
+    # different bytes -- two artefacts with the same truthful name and
+    # different checksums. Taking it from the commit the name refers to makes
+    # the overlay reproducible per commit, the same guarantee the wheel gets
+    # from SOURCE_DATE_EPOCH. Safe because nothing in-image changed between
+    # $code_sha and HEAD by construction: $code_sha IS the last such commit.
+    git -C "$portal_repo" archive "$code_sha" -o "$tmp/code.tar" -- "${files[@]}"
     # -n: omit name/timestamp so the same input gives the same checksum.
     gzip -9 -n -c "$tmp/code.tar" > "$tmp/$code_tar"
     send "$tmp/$code_tar" "$dest"

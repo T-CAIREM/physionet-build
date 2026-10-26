@@ -865,6 +865,19 @@ correctly refused to apply it; a `tar` taken in that window would have
 produced a truncated archive that still looked like a bundle. A failed build
 cleans up after itself and leaves the previous bundle untouched.
 
+**The overlay is named after, and archived from, the last commit that actually
+touched one of its files** — not `HEAD`. Overlays exclude `deploy/`, so a
+documentation commit moves `HEAD` without changing the overlay: six
+consecutive such commits once produced three bundles whose overlays were named
+`-d39f2f34`, `-15f86aac` and `-314a9b74` while all three contained the code at
+`38b290da`. Archiving from that commit rather than `HEAD` also makes the
+tarball reproducible, because `git archive` stamps entry mtimes from the
+commit — otherwise the same content at a later `HEAD` yields different bytes,
+and two artefacts could share a name and differ in checksum. Verified: two
+runs produce an identical overlay digest, and it matches the overlay in the
+production bundle already applied to the VM, so an applied artefact can be
+re-derived from its commit alone.
+
 `--no-package --code-from <range>` builds a **code-only** bundle: no wheel is
 built and nothing is installed, so a change with no package side ships on its
 own and the blast radius is visible in the file list. The layer then asserts
@@ -878,12 +891,14 @@ apart so that what each one changes is obvious from its contents.
 
 #### Staging — two bundles
 
-`69fcce8` is **live on staging**; `c076530` is the standby. Both have the same
+`c076530` is **live on staging**. `69fcce8` was built but never applied —
+staging went `c0dc8e0` → `c076530` directly — and is kept only because it was
+announced. Both have the same
 portal overlay as production, byte-identical in content (verified by extracting
 both and diffing: same file list, no differences, same content hash
 `e7ed50bb…`), so they differ only in the package.
 
-**`out/updates/69fcce8/` — LIVE, keep for rollback** (164 KB)
+**`out/updates/69fcce8/` — built, never applied** (164 KB)
 
 ```
 b37a4368a50913df7f52f540e7fed23798ff5fd1f7eb84a17e3f465ec3657863  Containerfile
@@ -892,13 +907,12 @@ fb7da4041043c3e4fe7ac5bad4dd994355ace28ab12397cb4f5e60f31dab349c  physionet-code
 a27fb5dd18c9044c62020bed05cff16fd9e1b736938295cd52f4b469157c07f7  wheels/scinet_research_environment-0.1.0-py3-none-any.whl
 ```
 
-Package commit `69fcce8`, the proxy-view CSRF fix. This directory was
-**rebuilt** after being deleted while live (see the warning below); the wheel
-sha256 reproduces the original build exactly, and the overlay content is
-unchanged, but the overlay filename and `MANIFEST` differ from the figures
-first published, so verify against the set above.
+Package commit `69fcce8`, the proxy-view CSRF fix. This directory was rebuilt
+after being deleted; the wheel sha256 reproduces the original build exactly,
+but the overlay filename and `MANIFEST` differ from the figures first
+published, so verify against the set above.
 
-**`out/updates/c076530/` — standby** (164 KB)
+**`out/updates/c076530/` — LIVE on staging** (164 KB)
 
 ```
 d67fca4dc09e08bd0893f1211dd3494304f4496b1c6b1bd84f36dbe6d1947194  Containerfile
@@ -935,13 +949,19 @@ Flag-on smoke on both: `/workbench/` and `/workbench/create/` 200, 6058 static
 files, theme served, `bootstrap.css` 164 668 bytes, footer `href="None"` 0, no
 tracebacks.
 
-> **Never delete a bundle that may have been applied.** `69fcce8` was removed
-> here as "superseded" while it was live on staging, destroying the consumer's
-> rollback artefact. Superseded directories are still worth deleting — a stale
-> bundle beside a current one does get applied by mistake — but only after
-> confirming with whoever might be running it. `build-update-bundle.sh` never
-> deletes a bundle for a different ref; that is a manual act and needs a
-> manual check.
+> **Never delete a bundle that may have been applied.** A bundle was removed
+> here as "superseded" while staging was running it (`c0dc8e0`; `69fcce8` was
+> also deleted but, as it turned out, had never been applied). Superseded
+> directories are still worth deleting — a stale bundle beside a current one
+> does get applied by mistake — but only after asking whoever might be running
+> it. `build-update-bundle.sh` never deletes a bundle for a different ref;
+> that is a manual act and needs a manual check.
+>
+> Beyonder is not the rollback store, which limits the damage: the VM keeps
+> both the layered images and the bundle directories, so a rollback there is a
+> variable change and a re-run with no transfer. Deleting a directory on
+> beyonder only hurts in the window between a consumer reading it and fetching
+> it — which is the window the atomic publish closes.
 
 #### Production — `out/updates/code-38b290da/` (104 KB)
 
