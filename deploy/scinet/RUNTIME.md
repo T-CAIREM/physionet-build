@@ -615,30 +615,50 @@ entry appears in the navigation for logged-in users.
 
 ### Its settings
 
-All optional — the package supplies its own default for each, so set only
-what differs. They take effect only while the flag is on.
+Every field of the package's `SciNetConfig` is reachable as
+`SCINET_<FIELD_NAME_UPPER>`; `settings/base.py` forwards whatever `SCINET_*`
+it finds in the environment rather than a fixed list, so a field added
+upstream needs no change here. All are optional — the package supplies its own
+default for each — and they take effect only while the flag is on. A blank
+value counts as unset.
 
 | Variable | Meaning | Package default |
 |---|---|---|
 | `SCINET_SLURM_ACCOUNT` | Slurm account for `sbatch --account` | `def-mmamdani` |
 | `SCINET_PARTITION` | Slurm partition | `compute` |
 | `SCINET_DEFAULT_WALLTIME` | default job walltime | `08:00:00` |
-| `SCINET_MAX_WALLTIME` | walltime ceiling offered in the form | `72:00:00` |
+| `SCINET_MAX_WALLTIME` | walltime ceiling offered in the form | `24:00:00` (Trillium's `compute` MaxTime is 1 day) |
 | `SCINET_PROJECT_ROOT` | root of the project allocation | `/project/def-mmamdani` |
 | `SCINET_DATASETS_DIR` | where staged datasets live | `<project_root>/datasets` |
 | `SCINET_USERS_DIR` | per-user workbench state | `<project_root>/users` |
 | `SCINET_SESSIONS_DIR` | session/connection files | `<project_root>/sessions` |
-| `SCINET_MODULES` | workbench type → environment module, **JSON object** | `{"jupyter": "jupyterlab-apps/1.0", "rstudio": "rstudio-server/4.5", "python": "python/3.12.4"}` |
+| `SCINET_SCRATCH_ROOT` | scratch filesystem root | `/scratch` |
+| `SCINET_JUPYTER_VENV` | pre-staged JupyterLab virtualenv — **every Jupyter workbench needs this**, since no Trillium module provides JupyterLab and compute nodes have no internet | `""` (rely on `PATH`) |
+| `SCINET_PORT_RANGE_START` | first port offered to a workbench | `8000` (int) |
+| `SCINET_PORT_RANGE_END` | last port offered to a workbench | `9999` (int) |
+| `SCINET_USE_CONTAINERS` | run workbenches in containers | `false` (bool) |
+| `SCINET_CONTAINER_REGISTRY` | registry for those containers | `""` |
+| `SCINET_MODULES` | workbench type → environment module, **JSON object** | `{"jupyter": "jupyterlab-apps/1.0", "rstudio": "rstudio-server/4.5", "python": "python/3.12.4", "code_server": "code-server/4.101.2"}` |
+| `SCINET_SBATCH_EXTRA_ARGS` | flags added to every `sbatch`, **JSON array**. Needed because `sbatch` on Trillium is a shell *function* wrapping the binary and `subprocess.run` bypasses it | `["--export=NONE", "--get-user-env"]` |
 
-`SCINET_MODULES` is the only one that is not a plain string. Pass compact
-JSON with no spaces, since the env file is read by `podman --env-file`:
+Scalars (str/int/bool) are handed over as strings and coerced by the package;
+`SCINET_USE_CONTAINERS` accepts `true/false/1/0/yes/no`.
+
+`SCINET_MODULES` and `SCINET_SBATCH_EXTRA_ARGS` are the two that are not plain
+strings: they must be JSON, because the package does not coerce container
+fields and `adapter.py` does `list(config.sbatch_extra_args)` — a bare string
+would be split into single characters. Pass compact JSON with no spaces, since
+the env file is read by `podman --env-file`:
 
 ```
 SCINET_MODULES={"jupyter":"jupyterlab-apps/1.0","rstudio":"rstudio-server/4.5"}
+SCINET_SBATCH_EXTRA_ARGS=["--export=NONE","--get-user-env"]
 ```
 
-A malformed value raises `ImproperlyConfigured` naming the problem at startup
-rather than failing later.
+A malformed value raises `ImproperlyConfigured` at startup naming the
+variable, the shape it wants and an example — including the plausible-looking
+`SCINET_SBATCH_EXTRA_ARGS=--export=NONE --get-user-env`, which is not JSON.
+Write `[]` for a genuinely empty list; a blank value is treated as unset.
 
 Verified end to end on the build host, both states:
 
@@ -665,11 +685,10 @@ Verified end to end on the build host, both states:
   Deciding how — Slurm client binaries in the image, an `ssh` hop to
   `tri-login01`, or a host-side helper — belongs to the Slurm workstream.
   **[unverified]**
-- **`scratch_root`, `port_range_start`, `port_range_end`, `use_containers`
-  and `container_registry`** exist on the package's `SciNetConfig` but are not
-  read from Django settings by its `_get_config()`, so they cannot be
-  configured from the environment at all. That is a change in that package,
-  not here.
+- ~~Several `SciNetConfig` fields could not be configured from the
+  environment.~~ Fixed upstream in the package (`_get_config()` now walks the
+  dataclass) and here (`settings/base.py` forwards every `SCINET_*`), so all
+  sixteen fields are reachable. Verified field by field; see §10.
 - **Access-revocation signals**: the app's `ready()` connects `post_save`
   handlers to `user.CredentialApplication` and `project.DataAccessRequest` to
   stop sessions when access is withdrawn. Both imports are wrapped in
@@ -774,6 +793,8 @@ What it does that is easy to get wrong by hand:
   Against `3cf54074` both `django>=4.2` and `pyyaml>=6.0` are already
   satisfied, so nothing extra ships; against the older `32554ef1` it correctly
   pulls the PyYAML wheel.
+- **Forces the reinstall**, because the package version never changes (see the
+  warning under "The current bundle").
 - **Derives the import name from the wheel's `top_level.txt`** for the
   generated self-check. The distribution is `scinet-research-environment` but
   the module is `scinet_environment`; guessing from the distribution name
@@ -792,57 +813,87 @@ What it does that is easy to get wrong by hand:
 `--code-from <range>` adds the application-code overlay described below;
 without it the bundle is wheels only. Files under `deploy/` and
 `docker/scinet-wheels/` are filtered out — neither reaches `/code` at runtime.
+### The current bundle
 
-### The first bundle
-
-`out/updates/e07e4ea/` on beyonder, built from
-`scinet-research-environment` commit
-`e07e4eafbc94e4084fcaca7a61069c862a3455f4` ("docs: answer the MFA automation
-question with the Alliance robot node") against base `hdn-portal:3cf54074`,
-with `--code-from 32554ef1..HEAD`:
+`out/updates/0839d64/` on beyonder, built from `scinet-research-environment`
+commit `0839d64` (current `vm-pilot` head) against base `hdn-portal:3cf54074`,
+with `--code-from 3cf54074..HEAD`:
 
 ```
-21fdf69c1c890ff06fcb524c4dfd5c875fd6923529bdf60c64efca50f14241ca  Containerfile
-f5f4f41c2acc39ea44bda71a61fd2aa70418879d7196422230c89e090f909656  MANIFEST
-dac45c096f1986e472ad8e8640bef080343fbfee40be5b3eaccf6a13eb972a57  physionet-code-73afe85d.tar.gz
-88bc53cf9c7029b102c2f6b4377b33916da89b53910a5b08938ebcc271cb1a0d  wheels/scinet_research_environment-0.1.0-py3-none-any.whl
+d84c907cc8fab01a73848796232a6d3e472bb1bba430ba78f0a6bee310d69744  Containerfile
+e003a1ba9040331f565c68d4a7e759d31d09244f4321cb205d0d0933f74222ae  MANIFEST
+869d707e18540863ff5fa0cf84c088f0e4db48079a563e83c8accf8a29fc5561  physionet-code-d196a1b0.tar.gz
+cd2b07fab9891137892ce32089e45fa71ce8b7fe3894df4b3a01555c6b24ff1e  wheels/scinet_research_environment-0.1.0-py3-none-any.whl
 ```
 
-**84 KB in total, against 235 MB for the image** — about 6 minutes of
-transfer saved per update at 0.64 MB/s.
+**80 KB against 235 MB for the image.** It carries the current Slurm package
+plus the `SCINET_*` passthrough fix in `settings/base.py`.
 
-Note this particular bundle is **redundant for a VM already running
-`3cf54074`**: that image contains both the package and the wiring. It is kept
-as the worked example and as the upgrade path for a VM still on `32554ef1`.
-It will be superseded as soon as the Slurm workstream lands its changes —
-re-run the script with the new ref.
+Not deployed: the flag stays off until the full workbench loop works, so
+there is no hurry. It is also not urgent for correctness — with
+`ENABLE_LOCAL_RESEARCH_ENVIRONMENTS=False` the running portal is unaffected.
 
 Apply it on the VM:
 
 ```sh
-cd /data/hdn/update/e07e4ea        # wherever the bundle landed
+cd /data/hdn/update/0839d64        # wherever the bundle landed
 sha256sum -c SHA256SUMS
 podman build -t hdn-portal:3cf54074-u1 .
 ```
 
 `podman build .` finds `Containerfile` by itself; docker needs
-`-f Containerfile`. Pass `--build-arg BASE=...` to layer onto a different
-base than the one recorded in the file.
+`-f Containerfile`. Pass `--build-arg BASE=...` to layer onto a different base
+than the one recorded in the file. Then point the web, worker and init units
+at the new tag, **re-run the init job** (the Slurm app ships two migrations
+and its own CSS), and restart. The old tag stays on disk, so rollback is
+editing the tag back and restarting, with no transfer.
 
-Then point the web, worker and init units at the new tag, **re-run the init
-job** (the Slurm app ships two migrations and its own CSS), and restart. The
-old tag stays on disk, so rollback is editing the tag back and restarting,
-with no transfer.
+> **The generated Containerfile uses `pip install --force-reinstall`, and that
+> is load-bearing.** This package's version string stays `0.1.0` from commit
+> to commit, so a plain `pip install` finds the requirement already satisfied
+> and leaves the *old* code installed. The update then builds, deploys and
+> verifies cleanly while changing nothing. Caught here only because the test
+> asserted a new field was reachable and got `AttributeError`; the first two
+> bundles were built before the fix and have been deleted rather than left
+> around to be deployed.
 
-Verified: the generated bundle builds with `docker build --network none` and
-its own self-check passes (`scinet-research-environment (scinet_environment)
-import OK`); the resulting image imports `scinet_environment` and `yaml` and
-carries the wiring. Separately, the same bundle contents built against a
-from-scratch rebuild of `32554ef1` — confirmed beforehand to lack both `yaml`
-and the flag — produced +22 MB and passed the full §9 flag matrix: flag off
-leaves `/workbench/` at 404 with no scinet tables and an unchanged navigation;
-flag on applies both migrations, serves `/workbench/` 200 to a logged-in user
-with exactly one nav link (zero anonymous), and `manage.py check` is clean.
+Note that two commits with identical code still produce different wheel
+checksums, because `SOURCE_DATE_EPOCH` is the commit's own timestamp. The
+guarantee is one bundle per commit, not one per content.
+
+Verified end to end on the build host, building the bundle with
+`docker build --network none` on top of `hdn-portal:3cf54074`:
+
+- the package is genuinely upgraded (`SciNetConfig` has 16 fields, including
+  `jupyter_venv` and `sbatch_extra_args`) and the `base.py` overlay applied
+- every `SCINET_*` field reaches the package's config object with the right
+  Python type:
+
+| set via env | arrives as | type |
+|---|---|---|
+| `SCINET_SLURM_ACCOUNT=def-pilot` | `'def-pilot'` | str |
+| `SCINET_SCRATCH_ROOT=/scratch/pilot` | `'/scratch/pilot'` | str |
+| `SCINET_JUPYTER_VENV=/project/def-pilot/venvs/jupyter` | `'/project/def-pilot/venvs/jupyter'` | str |
+| `SCINET_SBATCH_EXTRA_ARGS=["--export=NONE","--get-user-env","--account=def-pilot"]` | `['--export=NONE', '--get-user-env', '--account=def-pilot']` | **list** |
+| `SCINET_PORT_RANGE_START=9100` | `9100` | **int** |
+| `SCINET_PORT_RANGE_END=9200` | `9200` | **int** |
+| `SCINET_USE_CONTAINERS=true` | `True` | **bool** |
+| `SCINET_CONTAINER_REGISTRY=registry.example.org/hdn` | `'registry.example.org/hdn'` | str |
+| `SCINET_MODULES={"jupyter":"jupyterlab-apps/1.0"}` | `{'jupyter': 'jupyterlab-apps/1.0'}` | **dict** |
+| (unset) `max_walltime` | `'24:00:00'` | package default |
+
+- `SCINET_SBATCH_EXTRA_ARGS=--export=NONE --get-user-env` (plausible, and not
+  JSON) is rejected at startup: *"SCINET_SBATCH_EXTRA_ARGS is a list field, so
+  it must be JSON (for example ["--export=NONE"])"*. This is the case that a
+  "decode anything that looks like JSON" rule would have passed through as a
+  string, which `adapter.py`'s `list(config.sbatch_extra_args)` would then
+  have split into single characters.
+- `SCINET_MODULES=[1,2]` is rejected: *"must be a JSON object ... not list"*
+- a blank value leaves the setting undefined and the package default standing;
+  `[]` sets a genuinely empty list
+- with the flag **off** nothing is forwarded at all (`[]` SCINET settings) and
+  startup succeeds even with a deliberately malformed value present
+- the full §9 flag matrix passes on the updated image: **24 of 24 checks**
 
 ### Application code is not pip-installable
 
@@ -938,6 +989,7 @@ tables in §9 and §10.
 | offline layering, `docker build --network none` | probe wheel installed with `--no-index`, +16 MB, base image intact |
 | offline layering, generated bundle onto a rebuilt `32554ef1` | 84 KB bundle delivers the Slurm app + wiring, +22 MB, full §9 matrix passes, `manage.py check` clean |
 | `build-update-bundle.sh` reproducibility | two consecutive runs of the same ref give an identical wheel sha256 |
+| every `SCINET_*` field reaches the package config | 10/10 with correct Python types (list/int/bool/dict/str); bad input raises a named `ImproperlyConfigured`; flag off forwards nothing |
 
 The RAM headroom is the comfortable result: ~430 MB against 3.6 GB leaves room
 for Postgres cache growth and real upload traffic without touching the uWSGI

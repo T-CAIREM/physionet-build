@@ -254,7 +254,15 @@ ARG BASE=$BASE_IMAGE
 FROM \${BASE}
 
 COPY wheels /tmp/wheels
-RUN pip install --no-cache-dir --no-index --find-links /tmp/wheels $pkg_dist \\
+# --force-reinstall is required, not defensive: this package's version stays
+# at 0.1.0 across commits, so plain \`pip install\` finds the requirement
+# already satisfied and silently leaves the OLD code in place -- the update
+# builds and deploys cleanly while changing nothing.
+# --no-deps keeps pip from reaching for django/pyyaml, which are either
+# already in the base image or shipped here; the bundle only contains wheels
+# the base image was missing.
+RUN pip install --no-cache-dir --no-index --no-deps --force-reinstall \\
+        /tmp/wheels/*.whl \\
     && rm -rf /tmp/wheels
 EOF"
 
