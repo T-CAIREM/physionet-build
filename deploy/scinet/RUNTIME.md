@@ -613,11 +613,21 @@ Re-running `loaddemo` resets it, so do this after any demo reload.
    data extensions to `application/octet-stream`. The pilot config omits it, so
    unusual extensions are served as nginx's default type. Harmless for
    browsing; add the file if raw-signal downloads misbehave.
-5. **`loaddemo` has a latent bug**: its three-prompt confirmation path calls
+5. **The GCP sites very likely render the same six `href="None"` footer
+   links.** The cause was in shared code (`settings/base.py` read the six
+   link variables with `config(..., cast=str, default=None)`, and
+   python-decouple casts the default, so unset arrived as the string
+   `'None'`, which is truthy). It is fixed on this branch, but nothing has
+   been changed or verified on GCP: those deployments are affected wherever
+   their environment leaves `GITHUB_LINK`, `X_LINK`, `LINKEDIN_LINK`,
+   `FACEBOOK_LINK`, `TERMS_AND_CONDITIONS_LINK` or `PRIVACY_POLICY_URL`
+   unset. Checking is a one-line look at the rendered footer. **[unverified
+   on GCP]** -- deliberately out of scope here, and worth its own change.
+6. **`loaddemo` has a latent bug**: its three-prompt confirmation path calls
    `sys.exit` without importing `sys`, so answering anything but `y` raises
    `NameError` instead of exiting cleanly. Only reachable outside a
    `development` environment. Not fixed — out of scope for this workstream.
-6. **Podman-specific behaviour is unverified** throughout, as noted in §1:
+7. **Podman-specific behaviour is unverified** throughout, as noted in §1:
    image load, Quadlet network aliases, and volume SELinux labelling on
    AlmaLinux (`:z`/`:Z` may be needed on the bind-mounted `nginx.conf`) were
    not exercised from this workstream.
@@ -858,28 +868,47 @@ did not install. Those bundles land in `out/updates/code-<portal-sha>/`.
 Two, built against the same base `hdn-portal:3cf54074` and deliberately kept
 apart so that what each one changes is obvious from its contents.
 
-#### Staging — `out/updates/69fcce8/` (164 KB)
+#### Staging — `out/updates/c076530/` (164 KB)
 
-`scinet-research-environment` commit `69fcce8` ("views: exempt the proxy view
-from Django CSRF, keep the origin check"), plus the same portal overlay as the
-production bundle, so staging is production plus the package.
+`scinet-research-environment` commit `c076530` ("views+docs: authz by header,
+and fix the nginx snippet vm-deploy caught"), plus the same portal overlay as
+the production bundle, so staging is production plus the package. `c076530` is
+a superset of `69fcce8` (proxy-view CSRF fix) and `e03cc16` (the `auth_request`
+authorisation endpoint) — verified by ancestry, so one re-layer covers all
+three.
 
 ```
-671bac3c3662e0c1cf0dd33637d1edee183ddb9aa3b03fa70f218c20788f9300  Containerfile
-97540b11c79fda53b1a4df97b032ef2fe5bb4627e6b3090116568e2652147226  MANIFEST
-171b4d7d5e1a59fbfb430555ff2ce220641d5b76e0d32114494340b4f736457e  physionet-code-d39f2f34.tar.gz
-a27fb5dd18c9044c62020bed05cff16fd9e1b736938295cd52f4b469157c07f7  wheels/scinet_research_environment-0.1.0-py3-none-any.whl
+d67fca4dc09e08bd0893f1211dd3494304f4496b1c6b1bd84f36dbe6d1947194  Containerfile
+6da74b8e693de518b682009bc9dfe982b6c68d6f7fc4a44475b57720eaa69266  MANIFEST
+4bc4c786b0b8bf031d4e15520dcfea5582c9964931846c460b99851a0820adb4  physionet-code-15f86aac.tar.gz
+3c07e4101460a324d09af64cc492e093d038ec2a9f6e37bb7494f2e304887e7f  wheels/scinet_research_environment-0.1.0-py3-none-any.whl
 ```
 
-For the **localhost-only staging portal, not production.** Pinned to that
-commit, not to `vm-pilot`, which had already moved on to `e03cc16`.
+For the **localhost-only staging portal, not production.**
 
-Verified: checksums; the CSRF change is present in the wheel
-(`@csrf_exempt` on `workbench_proxy`, with `_reject_cross_origin` kept, so the
-origin check survives while the token requirement is dropped); and with the
-flag on, `/workbench/` and `/workbench/create/` are both 200, the theme is
-served, the footer has no `href="None"`, a 16 KB Cookie header is 200, and the
-web log has no tracebacks.
+Verified: checksums; the wheel carries both changes — `@csrf_exempt` on
+`workbench_proxy` with `_reject_cross_origin` retained (token requirement
+dropped, origin check kept), and `workbench_authz` reachable by two routes,
+the fixed `/workbench/authz/` reading `X-Workbench-Session` and the per-uuid
+`/workbench/<id>/authz/`.
+
+The authorisation endpoint answers with status codes nginx's `auth_request`
+can act on, never a redirect:
+
+| request | result |
+|---|---|
+| `GET /workbench/authz/` + `X-Workbench-Session: <random uuid>`, anonymous | **401** |
+| same, authenticated, session does not exist | **403** |
+| authenticated, header omitted entirely | **403** |
+| `GET /workbench/<random uuid>/authz/`, authenticated | **403** |
+
+No 302 and no 5xx on any of them, which is the property that matters: nginx
+cannot follow a redirect from a subrequest, and the view therefore does its
+own authentication check rather than relying on `@login_required`.
+
+Flag-on smoke: `/workbench/` and `/workbench/create/` both 200, 6058 static
+files, theme files all served, `bootstrap.css` 164 668 bytes, footer
+`href="None"` count 0, no tracebacks.
 
 #### Production — `out/updates/code-38b290da/` (104 KB)
 
@@ -1139,6 +1168,7 @@ tables in §9 and §10.
 | large request headers | base image 502s at ~8 KB of cookies with the production log signature; with `buffer-size = 65535` 1/4/8/16/30 KB all 200, no resets, POST reaches Django (9/9) |
 | footer links | shipped image renders exactly six `href="None"` on `/login/`; zero after dropping `cast=str`, with set/empty/unset all behaving |
 | theme overlay + converged bundle | 6057 static files, logo/favicon/console.css/style.css all 200, served `style.css` hash equals the overlay copy (not the repo default), `#337ab7` appears 33x in the compiled `bootstrap.css`, branding strings rendered, 16 KB cookie still 200 |
+| staging authz endpoint (`c076530`) | 401 anonymous, 403 authenticated-no-such-session, 403 with the header omitted, 403 on the per-uuid route; no 302 and no 5xx on any |
 | staging bundle, broker unreachable | all workbench pages 200: banner on the dashboard, `service_available: false` from the poller, no 5xx; status JSON carries no credential and another user's session is 404 (19/19) |
 
 The RAM headroom is the comfortable result: ~430 MB against 3.6 GB leaves room
