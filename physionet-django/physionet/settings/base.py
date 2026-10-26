@@ -304,6 +304,24 @@ MAX_RUN_TIME = 9999999999      # 316 years
 
 STATIC_URL = '/static/'
 STATICFILES_DIRS = [os.path.join(BASE_DIR,'static')]
+
+# Optional branding overlay, named relative to BASE_DIR (physionet-django).
+#
+# Prepended to STATICFILES_DIRS, so collectstatic and {% static %} resolve a
+# path from the overlay in preference to the repository default of the same
+# name -- the first finder to offer a path wins, and a STATICFILES_DIRS entry
+# is searched before any application's own static directory. That is how the
+# overlay can also replace a file an app ships, such as
+# console/static/console/css/console.css.
+#
+# Unset by default, so a deployment that does not opt in collects exactly the
+# repository defaults and is unaffected. The SciNet pilot sets
+# THEME_STATIC_DIR=static-scinet; the GCP deployments leave it unset because
+# they get the same theme from a GCS overlay bucket instead.
+THEME_STATIC_DIR = config('THEME_STATIC_DIR', default=None)
+if THEME_STATIC_DIR:
+    STATICFILES_DIRS.insert(0, os.path.join(BASE_DIR, THEME_STATIC_DIR))
+
 # Google Storage service account credentials
 if config('GOOGLE_APPLICATION_CREDENTIALS', default=None):
     GOOGLE_APPLICATION_CREDENTIALS = os.path.join(
