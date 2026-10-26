@@ -857,6 +857,14 @@ What it does that is easy to get wrong by hand:
 without it the bundle is wheels only. Files under `deploy/` and
 `docker/scinet-wheels/` are filtered out — neither reaches `/code` at runtime.
 
+The bundle is built in a `.partial.<pid>` directory and moved into place only
+once complete, because `mv` within a filesystem is atomic. A consumer once
+listed a destination during the two minutes between its creation and
+`SHA256SUMS` being written, saw a plausible set of files with no checksums and
+correctly refused to apply it; a `tar` taken in that window would have
+produced a truncated archive that still looked like a bundle. A failed build
+cleans up after itself and leaves the previous bundle untouched.
+
 `--no-package --code-from <range>` builds a **code-only** bundle: no wheel is
 built and nothing is installed, so a change with no package side ships on its
 own and the blast radius is visible in the file list. The layer then asserts
@@ -868,14 +876,29 @@ did not install. Those bundles land in `out/updates/code-<portal-sha>/`.
 Two, built against the same base `hdn-portal:3cf54074` and deliberately kept
 apart so that what each one changes is obvious from its contents.
 
-#### Staging — `out/updates/c076530/` (164 KB)
+#### Staging — two bundles
 
-`scinet-research-environment` commit `c076530` ("views+docs: authz by header,
-and fix the nginx snippet vm-deploy caught"), plus the same portal overlay as
-the production bundle, so staging is production plus the package. `c076530` is
-a superset of `69fcce8` (proxy-view CSRF fix) and `e03cc16` (the `auth_request`
-authorisation endpoint) — verified by ancestry, so one re-layer covers all
-three.
+`69fcce8` is **live on staging**; `c076530` is the standby. Both have the same
+portal overlay as production, byte-identical in content (verified by extracting
+both and diffing: same file list, no differences, same content hash
+`e7ed50bb…`), so they differ only in the package.
+
+**`out/updates/69fcce8/` — LIVE, keep for rollback** (164 KB)
+
+```
+b37a4368a50913df7f52f540e7fed23798ff5fd1f7eb84a17e3f465ec3657863  Containerfile
+f412406eb9df99a977e93b3dd7d1deebf8121198e6bc9a536bd64a066545aab7  MANIFEST
+fb7da4041043c3e4fe7ac5bad4dd994355ace28ab12397cb4f5e60f31dab349c  physionet-code-314a9b74.tar.gz
+a27fb5dd18c9044c62020bed05cff16fd9e1b736938295cd52f4b469157c07f7  wheels/scinet_research_environment-0.1.0-py3-none-any.whl
+```
+
+Package commit `69fcce8`, the proxy-view CSRF fix. This directory was
+**rebuilt** after being deleted while live (see the warning below); the wheel
+sha256 reproduces the original build exactly, and the overlay content is
+unchanged, but the overlay filename and `MANIFEST` differ from the figures
+first published, so verify against the set above.
+
+**`out/updates/c076530/` — standby** (164 KB)
 
 ```
 d67fca4dc09e08bd0893f1211dd3494304f4496b1c6b1bd84f36dbe6d1947194  Containerfile
@@ -884,31 +907,41 @@ d67fca4dc09e08bd0893f1211dd3494304f4496b1c6b1bd84f36dbe6d1947194  Containerfile
 3c07e4101460a324d09af64cc492e093d038ec2a9f6e37bb7494f2e304887e7f  wheels/scinet_research_environment-0.1.0-py3-none-any.whl
 ```
 
-For the **localhost-only staging portal, not production.**
+Package commit `c076530`, a superset of `69fcce8` and `e03cc16` (confirmed by
+ancestry): the CSRF fix plus the `auth_request` authorisation endpoint,
+including the fixed-path `/workbench/authz/` form that takes the session id in
+an `X-Workbench-Session` header.
 
-Verified: checksums; the wheel carries both changes — `@csrf_exempt` on
-`workbench_proxy` with `_reject_cross_origin` retained (token requirement
-dropped, origin check kept), and `workbench_authz` reachable by two routes,
-the fixed `/workbench/authz/` reading `X-Workbench-Session` and the per-uuid
-`/workbench/<id>/authz/`.
+Both are for the **localhost-only staging portal, not production.**
 
-The authorisation endpoint answers with status codes nginx's `auth_request`
-can act on, never a redirect:
+Verified on both: checksums; the wheel carries `@csrf_exempt` on
+`workbench_proxy` with `_reject_cross_origin` retained, so the token
+requirement is dropped and the origin check kept. On `c076530` the
+authorisation endpoint answers with codes nginx's `auth_request` can act on,
+never a redirect:
 
 | request | result |
 |---|---|
-| `GET /workbench/authz/` + `X-Workbench-Session: <random uuid>`, anonymous | **401** |
+| `/workbench/authz/` + `X-Workbench-Session: <random uuid>`, anonymous | **401** |
 | same, authenticated, session does not exist | **403** |
-| authenticated, header omitted entirely | **403** |
-| `GET /workbench/<random uuid>/authz/`, authenticated | **403** |
+| authenticated, header omitted | **403** |
+| `/workbench/<random uuid>/authz/`, authenticated | **403** |
+| any 302 or 5xx | **none** |
 
-No 302 and no 5xx on any of them, which is the property that matters: nginx
-cannot follow a redirect from a subrequest, and the view therefore does its
-own authentication check rather than relying on `@login_required`.
+nginx cannot follow a redirect from a subrequest, which is why the view does
+its own authentication check instead of using `@login_required`.
 
-Flag-on smoke: `/workbench/` and `/workbench/create/` both 200, 6058 static
-files, theme files all served, `bootstrap.css` 164 668 bytes, footer
-`href="None"` count 0, no tracebacks.
+Flag-on smoke on both: `/workbench/` and `/workbench/create/` 200, 6058 static
+files, theme served, `bootstrap.css` 164 668 bytes, footer `href="None"` 0, no
+tracebacks.
+
+> **Never delete a bundle that may have been applied.** `69fcce8` was removed
+> here as "superseded" while it was live on staging, destroying the consumer's
+> rollback artefact. Superseded directories are still worth deleting — a stale
+> bundle beside a current one does get applied by mistake — but only after
+> confirming with whoever might be running it. `build-update-bundle.sh` never
+> deletes a bundle for a different ref; that is a manual act and needs a
+> manual check.
 
 #### Production — `out/updates/code-38b290da/` (104 KB)
 
@@ -1005,7 +1038,17 @@ in place in a different form:
 | nginx (vm-deploy's template) | `large_client_header_buffers 4 32k` | the **per-buffer size** is the binding limit, not the count: a browser sends all cookies as one `Cookie` line, a single header line must fit in a single buffer, and at the default `8k` nginx rejects a bigger Cookie line with **400** before uWSGI ever sees it. |
 
 nginx accepting a header that uWSGI then refuses is exactly the 502 above, so
-if only nginx is raised the symptom does not change.
+if only nginx is raised the symptom does not change. Measured from the deploy
+side before the fix: a 4 KB Cookie gave 502 (uWSGI refusing the request block)
+and an 8 KB Cookie gave 400 (nginx refusing the header line at the old 8k
+per-buffer limit) — two different failures from one missing pair of settings.
+
+> **`buffer-size` lives in the image, so an image rollback loses it.** The
+> older tags kept on the VM for rollback have no `buffer-size` in their baked-in
+> ini, so rolling back to one reintroduces the 502. The deploy side therefore
+> also passes `--buffer-size 65535` on the uWSGI command line, which covers
+> every tag regardless of what its ini says. That is the more robust place for
+> it; this file keeps the ini setting so a fresh build is correct on its own.
 
 **Blast radius, derived from the measured logs:** uWSGI logged a request block
 of 8451 bytes for an 8038-byte Cookie header, so the non-cookie part is ~413

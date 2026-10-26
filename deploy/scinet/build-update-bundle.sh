@@ -132,17 +132,37 @@ echo "==> base image   : $BASE_IMAGE"
 
 if [ -n "$no_package" ]; then
     # No package commit to name the directory after, so use the portal commit.
-    dest="$BUILD_DIR/out/updates/code-$(git -C "$portal_repo" rev-parse --short HEAD)"
+    final_dest="$BUILD_DIR/out/updates/code-$(git -C "$portal_repo" rev-parse --short HEAD)"
 else
-    dest="$BUILD_DIR/out/updates/$short_sha"
+    final_dest="$BUILD_DIR/out/updates/$short_sha"
 fi
+
+# Build into a staging directory and move it into place only once it is
+# complete, so the published path either does not exist or is whole.
+#
+# Not hypothetical: a consumer listed a bundle directory during the ~2 minutes
+# between its creation and SHA256SUMS being written, saw a plausible set of
+# files with no checksums, and correctly refused to apply it. A tar taken in
+# that window would have produced a truncated archive that still looked like a
+# bundle. `mv` within one filesystem is atomic, so the window disappears.
+dest="${final_dest}.partial.$$"
 if [ -n "$no_package" ]; then
     run "rm -rf $dest && mkdir -p $dest" >/dev/null
 else
     run "rm -rf $dest && mkdir -p $dest/wheels" >/dev/null
 fi
 
-tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+# One EXIT trap for both the local temp dir and the remote staging directory,
+# so a failure part-way through leaves no half-built bundle behind. Cleared
+# after a successful publish.
+partial="$dest"
+tmp="$(mktemp -d)"
+cleanup() {
+    rm -rf "$tmp"
+    [ -n "${partial:-}" ] && run "rm -rf $partial" >/dev/null 2>&1
+    return 0
+}
+trap cleanup EXIT
 
 if [ -z "$no_package" ]; then
     # --- ship the package source as an archive of that commit ------------------
@@ -369,6 +389,16 @@ note:         the wheel is reproducible (SOURCE_DATE_EPOCH=${commit_epoch:-n/a})
 EOF"
 
 run "cd $dest && sha256sum \$(find . -type f ! -name SHA256SUMS | sed 's|^\./||' | sort) > SHA256SUMS"
+
+# --- publish atomically ---------------------------------------------------
+# Replace an existing bundle for the same ref only now, with the new one known
+# to be complete. Note this script never removes a bundle for a *different*
+# ref: superseded directories are deleted deliberately and only after
+# confirming nobody is running them -- deleting one that had already been
+# applied cost a consumer their rollback artefact once.
+run "if [ -d $final_dest ]; then rm -rf ${final_dest}.old && mv $final_dest ${final_dest}.old; fi; mv $dest $final_dest; rm -rf ${final_dest}.old" >/dev/null
+partial=""
+dest="$final_dest"
 
 echo
 echo "==> bundle: $dest"
