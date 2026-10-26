@@ -208,11 +208,38 @@ if _secure_proxy_ssl_header_name:
 
 SESSION_COOKIE_SECURE = config('SESSION_COOKIE_SECURE', default=True, cast=bool)
 
+# The CSRF cookie has to be readable by JavaScript, so it cannot be HttpOnly,
+# but it should still never travel in clear text. Defaults to whatever
+# SESSION_COOKIE_SECURE is set to: the two cookies belong to the same request
+# over the same scheme, and a deployment that wants one marked Secure wants
+# the other marked Secure too. Overridable for a plain-HTTP deployment.
+CSRF_COOKIE_SECURE = config('CSRF_COOKIE_SECURE', default=SESSION_COOKIE_SECURE, cast=bool)
+
 # Absolute timeout
 try:
     SESSION_COOKIE_AGE = config('SESSION_COOKIE_AGE', cast=int)
 except UndefinedValueError:
     pass
+
+# HTTP Strict Transport Security
+#
+# Off by default (0 = no header), because HSTS is the one security header a
+# mistake in which cannot be taken back: a browser that has seen it refuses
+# plain HTTP to the host for the whole max-age, and nothing the server later
+# sends shortens that. So it is opt-in per deployment, and a deployment should
+# start with a few minutes, confirm the site is reachable, and only then raise
+# it.
+#
+# django.middleware.security.SecurityMiddleware emits this only on requests it
+# considers secure, so behind a TLS-terminating proxy it also needs
+# SECURE_PROXY_SSL_HEADER_NAME (above) to be set.
+#
+# includeSubDomains and preload default off and should stay off until someone
+# has checked every subdomain serves HTTPS: preload in particular is recorded
+# in browsers' built-in lists and is slow and painful to undo.
+SECURE_HSTS_SECONDS = config('SECURE_HSTS_SECONDS', default=0, cast=int)
+SECURE_HSTS_INCLUDE_SUBDOMAINS = config('SECURE_HSTS_INCLUDE_SUBDOMAINS', default=False, cast=bool)
+SECURE_HSTS_PRELOAD = config('SECURE_HSTS_PRELOAD', default=False, cast=bool)
 
 # Password validation
 # https://docs.djangoproject.com/en/1.11/ref/settings/#auth-password-validators
