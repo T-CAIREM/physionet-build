@@ -361,6 +361,7 @@ Mode `0600`: it holds `SECRET_KEY` and `DB_PASSWORD`.
 | `MEDIA_ROOT` | user uploads + private published files | `/data/pn-media` | no |
 | `STATIC_ROOT` | collected static + public published files | `/data/pn-static` | no |
 | `MEDIA_X_ACCEL_ALIAS` | URL prefix nginx maps to `MEDIA_ROOT` | `/protected` | no |
+| `THEME_STATIC_DIR` | optional static overlay directory, relative to `physionet-django/`, prepended to `STATICFILES_DIRS` so it wins over the repository defaults | `static-scinet` | no |
 
 `MEDIA_X_ACCEL_ALIAS` must match the `location /protected/` block in
 `nginx.conf`. If you change one, change the other.
@@ -497,7 +498,8 @@ rebuildable only if you are willing to lose all accounts and projects.
 Container paths are fixed by `MEDIA_ROOT`/`STATIC_ROOT` and by `nginx.conf`;
 the host side is the deploy workstream's choice.
 
-Measured sizes after a demo-data install: static 124 MB (6056 files), media
+Measured sizes after a demo-data install: static 124 MB (6057 files with the
+theme overlay active, 6056 without), media
 49 MB. Real datasets grow `hdn-media` without bound — it is the thing to watch
 on a 32 GB disk.
 
@@ -875,37 +877,44 @@ For the **localhost-only staging portal, not production.**
 > artefact. This one replaces a build from a since-squashed commit for exactly
 > that reason.
 
-#### Production — `out/updates/code-a48a06a4/` (32 KB)
+#### Production — `out/updates/code-38b290da/` (104 KB)
 
 Code only: no package is installed or upgraded, so the research-environment
-flag stays off and nothing about workbenches changes. Supersedes
-`code-7eb6425c`, which is deleted.
+flag stays off and nothing about workbenches changes.
 
 ```
-f8478c45c2cce7070cb4c315e6bae1478555a0c4ff59568da5e2f92eda78305d  Containerfile
-8903a696ec69041b9d5feacca94c7ffe45b3d4b1d19212d032e9fac425a701b7  MANIFEST
-d6a169021708a4c61815030cfc43bcca761b1155930eea09642d0a73c47fb6a9  physionet-code-a48a06a4.tar.gz
+232204d4352f17e8074058e46607bd63de5513bfa5314ed583131a3680936471  Containerfile
+198b00a5f46b47b15b8aba328e85a304f2556f0866624372d2787acd8719aa07  MANIFEST
+b646f40348a6e2804899c99a2011021ec21ff5033e5da657876d6b2c787a2684  physionet-code-38b290da.tar.gz
 ```
 
-**What it changes, and nothing else:** two files.
+**What it changes**, 13 files, and nothing else:
 
-`docker/uwsgi-scinet.ini` — `buffer-size = 65535`, which fixes 502s on the
-live site (see below). Takes effect on a web restart; the image's `CMD` reads
-this path.
+| file(s) | change |
+|---|---|
+| `docker/uwsgi-scinet.ini` | `buffer-size = 65535` — fixes the live 502s (below). Needs only a web restart. |
+| `physionet-django/physionet/settings/base.py` | `CSRF_COOKIE_SECURE` + env-driven HSTS; the six footer links no longer render `href="None"`; `THEME_STATIC_DIR` for the branding overlay; and the `SCINET_*` passthrough, inert while the research-environment flag is off |
+| `physionet-django/static-scinet/**` (11 files) | the HealthDataNexus theme overlay — CSS, icons, favicon, logo |
 
-`physionet-django/physionet/settings/base.py` —
+> **This bundle needs the init job re-run**, unlike a settings-only one:
+> `scinet-init.sh static` is what compiles the theme and copies static files
+> onto the shared volume nginx serves. Apply the bundle without it and the
+> theme silently does not appear.
 
-- `csrftoken` is sent with `Secure` (`CSRF_COOKIE_SECURE`, defaulting to
-  `SESSION_COOKIE_SECURE`, already `True`)
-- `Strict-Transport-Security: max-age=300`, no `includeSubDomains`, no
-  `preload` (`SECURE_HSTS_SECONDS=300`)
-- the `SCINET_*` passthrough fix, **inert** while
-  `ENABLE_LOCAL_RESEARCH_ENVIRONMENTS=False`: with the flag off nothing is
-  forwarded and no `SCINET_*` setting is defined
+Env file additions to activate it: `CSRF_COOKIE_SECURE=True`,
+`SECURE_HSTS_SECONDS=300`, `THEME_STATIC_DIR=static-scinet`, and the branding
+and colour values — all in `deploy/scinet/env.example`. The `buffer-size` fix
+needs no variable.
 
-The env file needs `CSRF_COOKIE_SECURE=True` and `SECURE_HSTS_SECONDS=300`
-added to activate the cookie/HSTS half; the `buffer-size` fix needs nothing.
-No init re-run is required. Rolling back is the old tag.
+It supersedes two earlier bundles, both of which were partial:
+
+- `code-a48a06a4` — the 502 fix plus cookie/HSTS, no theme and no footer fix.
+  **Kept on disk** because it was released separately, ahead of branding, as
+  the minimal fix for a live fault; it is still safe to apply and is the right
+  choice if only the 502 matters.
+- `code-14f35958` — theme plus the above, but built before the footer fix, so
+  it would have shipped the six `href="None"` links. **Deleted**, since a
+  superseded bundle on disk is something to apply by mistake.
 
 #### Applying either
 
@@ -1089,7 +1098,7 @@ tables in §9 and §10.
 
 | Check | Result |
 |---|---|
-| `scinet-init.sh all` (migrate, compilestatic, collectstatic) | exit 0, 6056 static files |
+| `scinet-init.sh all` (migrate, compilestatic, collectstatic) | exit 0, 6056 static files (6057 with the theme overlay) |
 | `loaddemo` | exit 0, 1688 objects + 49 MB media |
 | `createsuperuser` + `is_superuser` grant | `is_staff True is_superuser True` |
 | db / web / worker / nginx running | all `true` |
@@ -1121,6 +1130,8 @@ tables in §9 and §10.
 | every `SCINET_*` field reaches the package config | 10/10 with correct Python types (list/int/bool/dict/str); bad input raises a named `ImproperlyConfigured`; flag off forwards nothing |
 | cookie hardening | `csrftoken` + `sessionid` both `Secure`, `Strict-Transport-Security: max-age=300` (no subdomains/preload), login still 302, tokenless POST still 403 |
 | large request headers | base image 502s at ~8 KB of cookies with the production log signature; with `buffer-size = 65535` 1/4/8/16/30 KB all 200, no resets, POST reaches Django (9/9) |
+| footer links | shipped image renders exactly six `href="None"` on `/login/`; zero after dropping `cast=str`, with set/empty/unset all behaving |
+| theme overlay + converged bundle | 6057 static files, logo/favicon/console.css/style.css all 200, served `style.css` hash equals the overlay copy (not the repo default), `#337ab7` appears 33x in the compiled `bootstrap.css`, branding strings rendered, 16 KB cookie still 200 |
 | staging bundle, broker unreachable | all workbench pages 200: banner on the dashboard, `service_available: false` from the poller, no 5xx; status JSON carries no credential and another user's session is 404 (19/19) |
 
 The RAM headroom is the comfortable result: ~430 MB against 3.6 GB leaves room
