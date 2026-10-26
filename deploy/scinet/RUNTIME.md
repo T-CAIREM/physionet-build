@@ -10,9 +10,11 @@ Target host: AlmaLinux 10.2 x86_64, 2 vCPU, 3.6 GB RAM, rootful Podman 5.8,
 HTTP on host port 8000.
 
 Everything below was verified by running it on an x86_64 build host (beyonder,
-Docker 29) from a cold start: 26/26 checks passed. Facts that could **not** be
-verified from this workstream are marked **[unverified]** — this workstream has
-no VM access and beyonder has no Podman installed.
+Docker 29) from a cold start: 26/26 checks for the core contract (§11), plus
+the research-environment flag in both states (§9) and the offline update path
+(§10). Facts that could **not** be verified from this workstream are marked
+**[unverified]** — this workstream has no VM access and beyonder has no Podman
+installed.
 
 ---
 
@@ -20,20 +22,20 @@ no VM access and beyonder has no Podman installed.
 
 | Image | Tag | Arch | On-disk | Tarball | Already on VM? |
 |---|---|---|---|---|---|
-| `hdn-portal` | `32554ef1` | linux/amd64 | 1.11 GB | `hdn-portal-32554ef1.tar.gz` (234.1 MB) | no — transfer |
+| `hdn-portal` | `3cf54074` | linux/amd64 | 1.12 GB | `hdn-portal-3cf54074.tar.gz` (235.0 MB) | no — transfer |
 | `postgres` | `17-alpine` | linux/amd64 | 424 MB | `postgres-17-alpine.tar.gz` (111.0 MB) | no — transfer |
 | `nginx` | `stable-alpine` | linux/amd64 | — | not shipped | **yes**, already loaded |
 
 Artifacts are at `~/hdn-scinet-build/portal/out/` on beyonder, with `SHA256SUMS`:
 
 ```
-fd591fded8281c1d3f9b1e777b5b8e518b38d64cd362658600a9c6b6a4c48661  hdn-portal-32554ef1.tar.gz
+7a89282ad32a42dd831bfecea96162d0b31abc567a7c09ddfc567b40d0a36905  hdn-portal-3cf54074.tar.gz
 c6306a4e4421b4c6a53f4bd4e60a00cce984a616d87200e1690be569fa39726f  postgres-17-alpine.tar.gz
 ```
 
 Identifiers for cross-checking after load:
 
-- `hdn-portal:32554ef1` image ID `sha256:a582ea89b012181cf336fcfdfa97ccf65b61993b415959f17328c54f14cf780d`
+- `hdn-portal:3cf54074` image ID `sha256:e558c52d9ae5873a809e631e1797d9c7e70a881eeea6a2914fbe6ea0523a364d`
 - `postgres:17-alpine` digest `sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b` (server_version 17.11)
 - `nginx:stable-alpine` tested against digest `sha256:47928bf67eb62a1863cb08d9ecb52d3e704304ba614eaee17884204677702951` (nginx 1.30.6).
   Confirm the VM's loaded image is close to this. The config only uses core
@@ -42,8 +44,8 @@ Identifiers for cross-checking after load:
 Notes on the tarballs:
 
 - **Compression is nearly a no-op.** Docker 29 stores layers already gzipped,
-  so `docker save` emits 235.4 MB and `gzip -9` only reaches 234.1 MB. Do not
-  spend time trying xz; the real payload is the 247 MB of compressed layer
+  so `docker save` emits 236.3 MB and `gzip -9` only reaches 235.0 MB. Do not
+  spend time trying xz; the real payload is the ~248 MB of compressed layer
   blobs. Transfer cost at 0.64 MB/s is ~6.1 min (portal) + ~2.9 min (postgres),
   ~9 min total, plus base64 overhead.
 - All 15 layers are `application/vnd.oci.image.layer.v1.tar+gzip`. **No zstd**
@@ -54,9 +56,9 @@ Notes on the tarballs:
 Load on the VM:
 
 ```sh
-podman load -i /data/hdn/images/hdn-portal-32554ef1.tar.gz
+podman load -i /data/hdn/images/hdn-portal-3cf54074.tar.gz
 podman load -i /data/hdn/images/postgres-17-alpine.tar.gz
-podman images   # expect localhost/hdn-portal:32554ef1 and docker.io/library/postgres:17-alpine
+podman images   # expect localhost/hdn-portal:3cf54074 and docker.io/library/postgres:17-alpine
 ```
 
 **[unverified]** `podman load` of these archives was not exercised — beyonder
@@ -69,12 +71,22 @@ From the repository root of `physionet-build` on branch `scinet-pilot`, on an
 x86_64 host with internet access:
 
 ```sh
+# 1. Build the scinet-research-environment wheel from the sibling submodule
+#    into docker/scinet-wheels/ (see §10). Skip only if you deliberately want
+#    an image without the Slurm app.
+deploy/scinet/build-wheels.sh
+
+# 2. Build the image.
 docker build --platform linux/amd64 --provenance=false --sbom=false \
   -f deploy/scinet/Dockerfile -t hdn-portal:$(git rev-parse --short HEAD) .
 ```
 
+`--provenance=false --sbom=false` matter: without them BuildKit writes an
+attestation manifest alongside the image and `docker save` then produces a
+multi-manifest index, which is the shape most likely to confuse `podman load`.
+
 The tag is the short git SHA of the source commit it was built from. The image
-was built at commit `32554ef1`; this document is committed after it, so
+was built at commit `3cf54074`; this document is committed after it, so
 `git log` shows RUNTIME.md one commit later than the tag it names. That is
 expected, not drift.
 
@@ -91,12 +103,12 @@ aliases are **not cosmetic** — `DB_HOST` and nginx's `upstream` refer to them.
 | Role | Name / network alias | Image | Kind |
 |---|---|---|---|
 | database | `hdn-portal-db` | `postgres:17-alpine` | long-running |
-| application | `hdn-portal-web` | `hdn-portal:32554ef1` | long-running |
-| task worker | `hdn-portal-worker` | `hdn-portal:32554ef1` | long-running |
+| application | `hdn-portal-web` | `hdn-portal:3cf54074` | long-running |
+| task worker | `hdn-portal-worker` | `hdn-portal:3cf54074` | long-running |
 | front proxy | `hdn-portal-nginx` | `nginx:stable-alpine` | long-running |
-| init (migrate + static) | `hdn-portal-init` | `hdn-portal:32554ef1` | one-off |
-| create admin | — | `hdn-portal:32554ef1` | one-off, manual |
-| demo data (optional) | — | `hdn-portal:32554ef1` | one-off, manual |
+| init (migrate + static) | `hdn-portal-init` | `hdn-portal:3cf54074` | one-off |
+| create admin | — | `hdn-portal:3cf54074` | one-off, manual |
+| demo data (optional) | — | `hdn-portal:3cf54074` | one-off, manual |
 
 ### 2.1 Database — `hdn-portal-db`
 
@@ -125,7 +137,7 @@ RAM: leave the defaults (`shared_buffers` 128 MB). Measured 38 MB RSS in use.
 ### 2.2 Application — `hdn-portal-web`
 
 ```
-image:   hdn-portal:32554ef1
+image:   hdn-portal:3cf54074
 command: uwsgi --ini /code/docker/uwsgi-scinet.ini      # the image default CMD
 env:     the full env file (§3)
 volumes: hdn-static:/data/pn-static
@@ -147,7 +159,7 @@ legitimate multi-GB dataset uploads. Hung workers are reclaimed by
 ### 2.3 Task worker — `hdn-portal-worker`
 
 ```
-image:   hdn-portal:32554ef1
+image:   hdn-portal:3cf54074
 command: sh -c 'python /code/physionet-django/manage.py unlock_background_tasks \
                 && exec python /code/physionet-django/manage.py process_tasks --log-std'
 env:     the same env file as web
@@ -215,7 +227,7 @@ affects the client IP in logs, not request handling.
 ### 2.5 One-off: init (migrate + collectstatic) — `hdn-portal-init`
 
 ```
-image:   hdn-portal:32554ef1
+image:   hdn-portal:3cf54074
 command: /code/docker/scinet-init.sh all
 env:     the same env file as web
 volumes: hdn-static:/data/pn-static
@@ -245,7 +257,7 @@ Run **after** §2.7 if you load demo data (see the ordering warning there).
 podman run --rm --network hdn-portal-net --env-file /data/hdn/portal.env \
   -v hdn-static:/data/pn-static -v hdn-media:/data/pn-media \
   -e DJANGO_SUPERUSER_PASSWORD='<password>' \
-  hdn-portal:32554ef1 \
+  hdn-portal:3cf54074 \
   python /code/physionet-django/manage.py createsuperuser --noinput \
     --username <name> --email <addr>
 ```
@@ -259,7 +271,7 @@ podman run --rm --network hdn-portal-net --env-file /data/hdn/portal.env \
 ```sh
 podman run --rm --network hdn-portal-net --env-file /data/hdn/portal.env \
   -v hdn-static:/data/pn-static -v hdn-media:/data/pn-media \
-  hdn-portal:32554ef1 \
+  hdn-portal:3cf54074 \
   python /code/physionet-django/manage.py shell -c \
   "from user.models import User; u=User.objects.get(username='<name>'); \
    u.is_superuser=True; u.is_active=True; u.save(); print(u.is_staff, u.is_superuser)"
@@ -274,7 +286,7 @@ return 200 for that session.
 printf 'y\ny\ny\n' | podman run --rm -i --network hdn-portal-net \
   --env-file /data/hdn/portal.env \
   -v hdn-static:/data/pn-static -v hdn-media:/data/pn-media \
-  hdn-portal:32554ef1 \
+  hdn-portal:3cf54074 \
   python /code/physionet-django/manage.py loaddemo
 ```
 
@@ -391,6 +403,7 @@ credentialing, project submission) returns a 500.
 | Variable | Meaning | Value |
 |---|---|---|
 | `ENABLE_CLOUD_RESEARCH_ENVIRONMENTS` | GCP research environments (`hdn-research-environment`) | `False` |
+| `ENABLE_LOCAL_RESEARCH_ENVIRONMENTS` | Slurm research environments (`scinet_environment`) — see §9 | `False` for now |
 | `ENABLE_SSO` | SAML/remote-user SSO | `False` |
 | `ORCID_LOGIN_ENABLED` | ORCID login | `False` |
 | `BLOCKED_REGIONS` | geographic blocking | empty |
@@ -399,11 +412,16 @@ credentialing, project submission) returns a 500.
 | `OIDC_ISS_ENDPOINT` | OIDC issuer | empty |
 | `SENTRY_DSN` | Sentry (needs egress) | empty |
 
-`ENABLE_CLOUD_RESEARCH_ENVIRONMENTS=False` is the switch the brief asked
-about. Verified with the site running: the `environment` app is absent from
+`ENABLE_CLOUD_RESEARCH_ENVIRONMENTS=False` turns off the GCP integration.
+Verified with the site running: the `environment` app is absent from
 `INSTALLED_APPS` and `/environments/` is absent from the URL conf, and every
-other page works. This is the seam the SciNet/Slurm integration will later
-plug into.
+other page works.
+
+`ENABLE_LOCAL_RESEARCH_ENVIRONMENTS` is its on-premise counterpart, already
+built into this image and documented in §9. It is off until the Slurm
+workstream gives the go-ahead. The two are independent flags, not one backend
+selector, so that a migration can route both; turning both on at once would
+put two "Research Environments" entries in the navigation.
 
 With `OIDC_RSA_KEY_FILE` empty, `OIDC_ENABLED` is false and `OIDC_ISS_ENDPOINT`
 is not required — setting a key without the issuer raises
@@ -530,7 +548,7 @@ mail, so with the console backend it is cosmetic. To correct it:
 
 ```sh
 podman run --rm --network hdn-portal-net --env-file /data/hdn/portal.env \
-  hdn-portal:32554ef1 python /code/physionet-django/manage.py shell -c \
+  hdn-portal:3cf54074 python /code/physionet-django/manage.py shell -c \
   "from django.contrib.sites.models import Site; s=Site.objects.get(pk=4); \
    s.domain='healthdatanexus.scinet.utoronto.ca'; s.name='HealthDataNexus'; s.save()"
 ```
@@ -573,10 +591,185 @@ Re-running `loaddemo` resets it, so do this after any demo reload.
 
 ---
 
-## 9. Verification log
+## 9. Slurm research environments (`scinet_environment`)
+
+The `scinet-research-environment` package — the Slurm/HPC replacement for the
+GCP research-environment integration — **is already installed in
+`hdn-portal:3cf54074`**, but wired off. Nothing needs transferring to switch
+it on.
+
+Turn it on by adding to the env file and restarting web + worker:
+
+```
+ENABLE_LOCAL_RESEARCH_ENVIRONMENTS=True
+```
+
+Then **re-run the init job**: the app ships two migrations
+(`scinet_environment.0001_initial`, `0002_remove_workbenchsession_workspace_project_id`)
+which create its two tables. `scinet-init.sh all` applies them and also
+collects the app's CSS.
+
+It mounts at **`/workbench/`**, deliberately not `/environments/`, so that
+both backends can be routed during a migration. A "Research Environments"
+entry appears in the navigation for logged-in users.
+
+### Its settings
+
+All optional — the package supplies its own default for each, so set only
+what differs. They take effect only while the flag is on.
+
+| Variable | Meaning | Package default |
+|---|---|---|
+| `SCINET_SLURM_ACCOUNT` | Slurm account for `sbatch --account` | `def-mmamdani` |
+| `SCINET_PARTITION` | Slurm partition | `compute` |
+| `SCINET_DEFAULT_WALLTIME` | default job walltime | `08:00:00` |
+| `SCINET_MAX_WALLTIME` | walltime ceiling offered in the form | `72:00:00` |
+| `SCINET_PROJECT_ROOT` | root of the project allocation | `/project/def-mmamdani` |
+| `SCINET_DATASETS_DIR` | where staged datasets live | `<project_root>/datasets` |
+| `SCINET_USERS_DIR` | per-user workbench state | `<project_root>/users` |
+| `SCINET_SESSIONS_DIR` | session/connection files | `<project_root>/sessions` |
+| `SCINET_MODULES` | workbench type → environment module, **JSON object** | `{"jupyter": "jupyterlab-apps/1.0", "rstudio": "rstudio-server/4.5", "python": "python/3.12.4"}` |
+
+`SCINET_MODULES` is the only one that is not a plain string. Pass compact
+JSON with no spaces, since the env file is read by `podman --env-file`:
+
+```
+SCINET_MODULES={"jupyter":"jupyterlab-apps/1.0","rstudio":"rstudio-server/4.5"}
+```
+
+A malformed value raises `ImproperlyConfigured` naming the problem at startup
+rather than failing later.
+
+Verified end to end on the build host, both states:
+
+| Check | Flag off | Flag on |
+|---|---|---|
+| app in `INSTALLED_APPS` | `False` | `True` |
+| `GET /workbench/` anonymous | 404 | 302 to login |
+| `GET /workbench/` authenticated | — | **200, "Research Workbenches"** |
+| `scinet*` tables in Postgres | 0 | 2 |
+| `/workbench/` links on the homepage | 0 | 1 (logged in), 0 (anonymous) |
+| `GET /static/scinet_environment/css/workbench.css` | — | 200 |
+| settings passthrough | — | `slurm_account=def-pilot`, `modules={'jupyter': 'jupyterlab-apps/1.0'}`, unset keys keep package defaults |
+| tracebacks / import errors in the log | 0 | 0 |
+| homepage, `/login/`, `/ping/` | 200 | 200 |
+
+### What is NOT wired, and what it would take
+
+- **No Slurm connectivity has been tested from this workstream.** The adapter
+  shells out to `sbatch`/`squeue`/`scancel`/`sacct` via
+  `subprocess.run` (`scinet_environment/adapter.py`), and **none of those
+  binaries are in this image**. Listing workbenches works with zero sessions
+  because the sync loop has nothing to iterate, which is what the 200 above
+  proves; *creating* one will fail until the container can reach Slurm.
+  Deciding how — Slurm client binaries in the image, an `ssh` hop to
+  `tri-login01`, or a host-side helper — belongs to the Slurm workstream.
+  **[unverified]**
+- **`scratch_root`, `port_range_start`, `port_range_end`, `use_containers`
+  and `container_registry`** exist on the package's `SciNetConfig` but are not
+  read from Django settings by its `_get_config()`, so they cannot be
+  configured from the environment at all. That is a change in that package,
+  not here.
+- **Access-revocation signals**: the app's `ready()` connects `post_save`
+  handlers to `user.CredentialApplication` and `project.DataAccessRequest` to
+  stop sessions when access is withdrawn. Both imports are wrapped in
+  `try/except ImportError`, and both models exist here, so they connect — but
+  the revocation path itself was not exercised.
+
+---
+
+## 10. Offline updates
+
+Both the app and its packages can be updated on the VM without re-shipping
+the 235 MB image. All three prerequisites are present in
+`hdn-portal:3cf54074`: **pip 24.0, setuptools 79.0.1 and wheel 0.46.3**.
+
+### Adding or updating a Python package
+
+1. On a machine with internet, collect the package *and its dependency tree*
+   as files:
+
+   ```sh
+   python3 -m pip download -d ./wheels <package>==<version>
+   ```
+
+   Prefer wheels over sdists: the runtime image has no C compiler, so an sdist
+   that needs to build an extension will fail. For a pure-python package the
+   result is usually tens of KB.
+
+2. Transfer `./wheels` to the VM (base64, per the shared brief) — kilobytes,
+   not hundreds of megabytes.
+
+3. On the VM, layer a new image on top of the existing one:
+
+   ```sh
+   cd /data/hdn/update
+   cat > Containerfile <<'EOF'
+   FROM localhost/hdn-portal:3cf54074
+   COPY wheels /tmp/wheels
+   RUN pip install --no-cache-dir --no-index --find-links /tmp/wheels <package> \
+       && rm -rf /tmp/wheels
+   EOF
+   podman build -t hdn-portal:3cf54074-u1 .
+   ```
+
+   `--no-index` keeps pip from ever reaching for the network, so this works
+   air-gapped and fails loudly if a dependency is missing from `wheels/`
+   rather than hanging on a DNS timeout.
+
+4. Point the web, worker and init units at the new tag and restart them.
+   Keep the old tag until the new one is proven — rollback is a tag change,
+   with no transfer at all.
+
+Verified on the build host: `docker build --network none` from this image,
+installing a probe wheel with `--no-index`, succeeded; the derived image had
+the new package importable and Django 4.2.30 still intact, and cost **+16 MB**
+versus the 235 MB a full re-ship would have cost.
+
+### Updating the application code
+
+Application code lives at `/code` in the image, so a code change is a new
+image. Two options:
+
+- **Layered**, same pattern as above, for a small patch:
+
+  ```
+  FROM localhost/hdn-portal:3cf54074
+  COPY physionet-django/path/to/changed.py /code/physionet-django/path/to/changed.py
+  ```
+
+  Re-run the init job afterwards if the change touches migrations, static
+  files or the theme.
+
+- **Full rebuild** on the build host when many files change, accepting the
+  ~6 min transfer. Note that the layers are content-addressed, so a rebuilt
+  image shares unchanged layers with the one already on the VM — but
+  `podman load` of a `docker save` tarball still carries every layer, so the
+  saving is not automatic. Only a registry would dedupe on the wire, and
+  there is none here.
+
+### Build-time packages
+
+The same mechanism runs at image build time from `docker/scinet-wheels/`:
+every `.whl` or `.tar.gz` dropped there is installed with
+`pip install --no-index --find-links`, and an empty directory is skipped.
+That is how `scinet-research-environment` gets in — see that directory's
+README and `deploy/scinet/build-wheels.sh`.
+
+The directory sits under `docker/` rather than next to the Dockerfile because
+`.dockerignore` excludes `deploy/` wholesale *and* excludes any directory
+named `wheels` (`**/wheels/`), which silently kept the files out of the build
+context.
+
+---
+
+## 11. Verification log
 
 Run from a cold start on beyonder (Docker 29, x86_64) against
-`hdn-portal:32554ef1`, following §7's order exactly: **26 of 26 checks passed.**
+`hdn-portal:3cf54074`, following §7's order exactly: **26 of 26 checks passed**,
+with `ENABLE_LOCAL_RESEARCH_ENVIRONMENTS` at its default of off. The
+research-environment flag and the offline update path have their own result
+tables in §9 and §10.
 
 | Check | Result |
 |---|---|
@@ -603,7 +796,10 @@ Run from a cold start on beyonder (Docker 29, x86_64) against
 | `Host: evil.example.com` | 400 |
 | background task queued → executed | traceback recorded, notification to console backend |
 | `/lightwave/server?action=info&db=demowave/1.0.0` | 200, valid JSON from the native binary |
-| memory, all four containers under load | db 38 MB + web 261 MB + worker 109 MB + nginx 8 MB = **~430 MB** |
+| memory, all four containers under load | db 38 MB + web 261 MB + worker 111 MB + nginx 8 MB = **~418 MB** |
+| `scinet_environment` wired off by default | absent from `INSTALLED_APPS`, `/workbench/` 404, no `scinet*` tables, navigation unchanged |
+| `scinet_environment` importable in the image | `import scinet_environment, yaml` succeeds (installed, just not wired) |
+| offline layering, `docker build --network none` | probe wheel installed with `--no-index`, +16 MB, base image intact |
 
 The RAM headroom is the comfortable result: ~430 MB against 3.6 GB leaves room
 for Postgres cache growth and real upload traffic without touching the uWSGI
