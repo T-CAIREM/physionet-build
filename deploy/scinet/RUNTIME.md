@@ -851,21 +851,20 @@ did not install. Those bundles land in `out/updates/code-<portal-sha>/`.
 Two, built against the same base `hdn-portal:3cf54074` and deliberately kept
 apart so that what each one changes is obvious from its contents.
 
-#### Staging — `out/updates/bb28f67/` (88 KB)
+#### Staging — `out/updates/2527956/` (92 KB)
 
-`scinet-research-environment` commit `bb28f67` ("docs: broker runbook, example
-config, and the cluster test plan"), which carries the login-node broker
-transport and the Django proxy view, plus the `SCINET_*` passthrough fix.
+`scinet-research-environment` commit `2527956` (`vm-pilot` head), which
+carries the login-node broker transport, the Django proxy view, and the fix
+for the dashboard 500s described below, plus the `SCINET_*` passthrough fix.
 
 ```
-d230b91e8ef971b3f57363d364dcef4785915b4e82f21eead8a9d2987b34fd90  Containerfile
-10d4060f5744eca9b212d346b0aa02088665b1237f0a5cde88bcb21daaefa0f1  MANIFEST
-83993671c7b4715eba599fa193ce71a032b920ac049cefeb57147fc6a9ba0314  physionet-code-9935ba86.tar.gz
-e2b5a50e1af95b88e36ce5ee9ddb6393102bed961122be6dd3093d4f6f3fa105  wheels/scinet_research_environment-0.1.0-py3-none-any.whl
+0d974aae8aea91f4ea8b45139c3ff81de4c5f134ab24b11d57f0e120a27e449f  Containerfile
+d2bbccf4f44d10d0b79c831d689218794e31cae5ad6d54e330d17927289eef5b  MANIFEST
+aeb5888c4190685d2dcad0de623d2695c74eaaab03c525ef9adb23aeb84b59d2  physionet-code-6859a809.tar.gz
+81bffde396411ef322703cca896de53b5393c4547535f5c9653c95ca98b02619  wheels/scinet_research_environment-0.1.0-py3-none-any.whl
 ```
 
-For the **localhost-only staging portal, not production.** See the known
-issue below before turning the flag on.
+For the **localhost-only staging portal, not production.**
 
 #### Production — `out/updates/code-7eb6425c/` (32 KB)
 
@@ -924,42 +923,42 @@ Note that two commits with identical code still produce different wheel
 checksums, because `SOURCE_DATE_EPOCH` is the commit's own timestamp. The
 guarantee is one bundle per commit, not one per content.
 
-#### Known issue in the staging bundle: the dashboard 500s when the broker is down
+#### Verified: the broker being down degrades instead of failing
 
-Tested with the flag on, `SCINET_TRANSPORT=broker` and a valid broker config
-whose broker is unreachable (`https://127.0.0.1:1`, connection refused, with
-throwaway mTLS material so only reachability was wrong). The degraded state is
-only half wired:
+The earlier bundle returned 500 from `/workbench/` and
+`/workbench/<id>/status/` when the transport was unreachable, because only
+`workbench_detail` consulted `views._is_service_down()`. Fixed upstream in
+`c0dc8e0`, and re-tested here with the flag on, `SCINET_TRANSPORT=broker` and
+a valid broker config whose broker is unreachable (`https://127.0.0.1:1`,
+connection refused, with throwaway mTLS material so that only reachability
+was wrong) and a `RUNNING` session row present so the views actually sync:
 
 | page | result |
 |---|---|
-| `/workbench/` (the main dashboard) | **500** |
-| `/workbench/<id>/status/` (polled by the detail page) | **500** |
-| `/workbench/<id>/` detail | 200, renders "The workbench service is unavailable…" |
+| `/workbench/` with a running session | **200**, service-down banner, and the last-known rows still listed behind it |
+| `/workbench/<id>/status/` | **200** with `service_available: false` and a `message` |
+| `/workbench/<id>/` detail | **200**, shows the unavailable state |
 | `/workbench/create/` | 200 |
-| `/workbench/` with no sessions at all | 200 (the broker is never contacted) |
+| `/workbench/` with no sessions | 200 (the broker is never contacted) |
+| anywhere under `/workbench/` | **no 5xx** |
 | rest of the portal (`/`, `/login/`, `/ping/`) | unaffected |
+| web log | warnings only (`workbench service unavailable: <urlopen error [Errno 111] Connection refused>`), no tracebacks |
 
-The 500s need a session row to appear, because that is what makes the view
-sync status through the transport:
+Two security properties of the status endpoint were checked at the same time,
+since that payload used to carry a workbench credential:
 
-```
-views.workbench_list  -> services.get_all_environments_for_user (services.py:355)
-views.session_status  -> services.refresh_session_status        (services.py:368)
-                      -> services._sync_session_status          (services.py:385)
-                      -> transport raises SlurmCommandError(127) (transport.py:186)
-```
+- the JSON contains no `token`, `access_token`, `password` or `ssh_command`
+- polling another user's session id returns `404 {"error": "Not found"}` and
+  leaks nothing; the detail page for it is also 404. Verified with a second
+  user whose session carried a recognisable token value, which appeared in
+  neither response.
 
-`workbench_detail` is fine because it wraps the call and consults
-`views._is_service_down()`. That helper already classifies this exact
-exception correctly — confirmed directly: `get_all_environments_for_user`
-raises `SlurmCommandError` with `returncode=127` (`RC_BROKER_UNREACHABLE`) and
-`_is_service_down(exc)` returns `True`. The two views simply never call it, so
-the fix looks like a try/except in each, reusing what is already there.
-
-This is in `scinet-research-environment`, which this workstream does not own.
-It is broker-specific: with `SCINET_TRANSPORT=local` the same call returns
-normally, because `LocalTransport` tolerates a missing `squeue`.
+**19 of 19 checks passed.** Note the harness had to stop reading `csrftoken`
+from curl's cookie jar for this: now that `CSRF_COOKIE_SECURE` is on, curl
+refuses to store a `Secure` cookie arriving over plain HTTP, so the token is
+read from the `Set-Cookie` header instead, which is what a browser on the real
+HTTPS site keeps. A test that logs in over the plain-HTTP front door needs the
+same treatment.
 
 ### Application code is not pip-installable
 
@@ -1057,7 +1056,7 @@ tables in §9 and §10.
 | `build-update-bundle.sh` reproducibility | two consecutive runs of the same ref give an identical wheel sha256 |
 | every `SCINET_*` field reaches the package config | 10/10 with correct Python types (list/int/bool/dict/str); bad input raises a named `ImproperlyConfigured`; flag off forwards nothing |
 | cookie hardening | `csrftoken` + `sessionid` both `Secure`, `Strict-Transport-Security: max-age=300` (no subdomains/preload), login still 302, tokenless POST still 403 |
-| staging bundle, broker unreachable | detail page and `/workbench/create/` degrade to 200; `/workbench/` and `/status/` **500** — package-side bug, see §10 |
+| staging bundle, broker unreachable | all workbench pages 200: banner on the dashboard, `service_available: false` from the poller, no 5xx; status JSON carries no credential and another user's session is 404 (19/19) |
 
 The RAM headroom is the comfortable result: ~430 MB against 3.6 GB leaves room
 for Postgres cache growth and real upload traffic without touching the uWSGI
