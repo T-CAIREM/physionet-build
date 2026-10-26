@@ -10,6 +10,7 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/1.11/ref/settings/
 """
 
+import dataclasses
 import fcntl
 import json
 import logging.config
@@ -793,37 +794,88 @@ ENABLE_LOCAL_RESEARCH_ENVIRONMENTS = config('ENABLE_LOCAL_RESEARCH_ENVIRONMENTS'
 if ENABLE_LOCAL_RESEARCH_ENVIRONMENTS:
     INSTALLED_APPS.append('scinet_environment.apps.ScinetEnvironmentConfig')
 
-    # scinet_environment reads each of these as
-    # getattr(settings, '<NAME>', '<its own default>'), so only define the
-    # ones the operator actually set and let the package's defaults stand
-    # otherwise. Defining one as an empty string would override a good
-    # default with nothing.
-    for _scinet_setting in (
-        'SCINET_SLURM_ACCOUNT',
-        'SCINET_PARTITION',
-        'SCINET_DEFAULT_WALLTIME',
-        'SCINET_MAX_WALLTIME',
-        'SCINET_PROJECT_ROOT',
-        'SCINET_DATASETS_DIR',
-        'SCINET_USERS_DIR',
-        'SCINET_SESSIONS_DIR',
-    ):
-        _scinet_value = config(_scinet_setting, default='')
-        if _scinet_value:
-            globals()[_scinet_setting] = _scinet_value
+    # Forward every SCINET_* variable into settings. The package's
+    # _get_config() walks the SciNetConfig dataclass and reads
+    # SCINET_<FIELD_NAME_UPPER> for each field, so whatever arrives here is
+    # picked up without this file knowing the field list.
+    #
+    # Enumerated rather than named one by one: the hand-written list this
+    # replaces forwarded nine names and silently ignored seven real fields
+    # (scratch_root, jupyter_venv, sbatch_extra_args, port_range_start,
+    # port_range_end, use_containers, container_registry). Setting one of
+    # those did nothing at all, with no error to say so.
+    #
+    # The package coerces int and bool from strings itself, so scalars are
+    # handed over as raw strings. It does NOT touch dict and list fields --
+    # and the adapter does list(config.sbatch_extra_args), which would turn a
+    # stray string into a list of single characters -- so container fields
+    # must arrive already decoded, and a non-JSON value for one has to be a
+    # named error rather than a string that misbehaves much later.
+    #
+    # Field types come from the dataclass when it can be imported
+    # (entities.py is pure dataclasses/enum/typing, no Django), so each value
+    # is checked against the shape its field actually wants. Without it, fall
+    # back to treating anything starting with [ or { as JSON.
+    _scinet_container_types = None
+    try:
+        from scinet_environment.entities import SciNetConfig as _SciNetConfig
 
-    # SCINET_MODULES maps workbench type -> environment module to load, e.g.
-    # {"jupyter": "jupyterlab-apps/1.0"}. A dict, so it travels as JSON.
-    _scinet_modules = config('SCINET_MODULES', default='')
-    if _scinet_modules:
+        _scinet_container_types = {}
+        for _scinet_field in dataclasses.fields(_SciNetConfig):
+            # entities.py uses `from __future__ import annotations`, so
+            # .type is the annotation's source text, e.g. 'list[str]'.
+            _base_type = str(_scinet_field.type).split('[')[0].strip().lower()
+            if _base_type in ('list', 'dict'):
+                _scinet_container_types['SCINET_' + _scinet_field.name.upper()] = _base_type
+    except Exception:
+        _scinet_container_types = None
+
+    _scinet_names = {_k for _k in os.environ if _k.startswith('SCINET_')}
+    # python-decouple also reads a .env file, which os.environ does not show.
+    try:
+        _scinet_names |= {_k for _k in config.config.repository.data if _k.startswith('SCINET_')}
+    except Exception:
+        pass
+
+    for _scinet_name in sorted(_scinet_names):
+        _scinet_raw = config(_scinet_name, default='')
+        if not str(_scinet_raw).strip():
+            # Unset or blank: leave the setting undefined so the package's own
+            # default stands. Blank counts as unset, because uncommenting a
+            # line without filling it in should not replace a good default
+            # with ''. To set a genuinely empty list, write [].
+            continue
+
+        if _scinet_container_types is not None:
+            _scinet_wants = _scinet_container_types.get(_scinet_name)
+        else:
+            _scinet_wants = {'[': 'list', '{': 'dict'}.get(str(_scinet_raw).lstrip()[:1])
+
+        if _scinet_wants is None:
+            # Scalar field, or a name this version of the package does not
+            # know: hand over the string and let the package coerce it.
+            globals()[_scinet_name] = _scinet_raw
+            continue
+
+        _scinet_example = '["--export=NONE"]' if _scinet_wants == 'list' else '{"jupyter": "jupyterlab-apps/1.0"}'
         try:
-            SCINET_MODULES = json.loads(_scinet_modules)
+            _scinet_value = json.loads(_scinet_raw)
         except ValueError as exc:
             raise ImproperlyConfigured(
-                f'SCINET_MODULES must be a JSON object mapping workbench type to module name: {exc}'
+                f'{_scinet_name} is a {_scinet_wants} field, so it must be JSON '
+                f'(for example {_scinet_example}). Got {_scinet_raw!r}: {exc}'
             )
-        if not isinstance(SCINET_MODULES, dict):
-            raise ImproperlyConfigured('SCINET_MODULES must be a JSON object, not a list or scalar.')
+        if _scinet_wants == 'list' and not isinstance(_scinet_value, list):
+            raise ImproperlyConfigured(
+                f'{_scinet_name} must be a JSON array like {_scinet_example}, '
+                f'not {type(_scinet_value).__name__}.'
+            )
+        if _scinet_wants == 'dict' and not isinstance(_scinet_value, dict):
+            raise ImproperlyConfigured(
+                f'{_scinet_name} must be a JSON object like {_scinet_example}, '
+                f'not {type(_scinet_value).__name__}.'
+            )
+        globals()[_scinet_name] = _scinet_value
 
 
 SITE_NAME = config('SITE_NAME')
