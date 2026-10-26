@@ -1,0 +1,5 @@
+# Wheels here are build outputs, not source. Keep the directory, drop the
+# contents: deploy/scinet/Dockerfile installs whatever is present at build
+# time, and build-wheels.sh regenerates it.
+*.whl
+*.tar.gz

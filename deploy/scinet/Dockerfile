@@ -50,9 +50,13 @@ RUN wget https://github.com/bemoody/lightwave/archive/0.73.tar.gz -O lightwave.t
 # Install poetry into its own virtualenv so that poetry and its dependency
 # tree do not end up in the site-packages directory we copy to the final
 # stage.
+#
+# Poetry is invoked by absolute path and deliberately NOT added to PATH:
+# putting its venv first would make bare `pip` and `python` resolve to that
+# venv, so the pip installs further down would silently land in poetry's
+# environment instead of the system site-packages this image ships.
 RUN python -m venv /opt/poetry \
     && /opt/poetry/bin/pip install --no-cache-dir "poetry<2"
-ENV PATH="/opt/poetry/bin:${PATH}"
 
 WORKDIR /code
 COPY pyproject.toml poetry.lock ./
@@ -60,10 +64,39 @@ COPY pyproject.toml poetry.lock ./
 # --only main omits the dev group (selenium, moto, coverage,
 # django-debug-toolbar). The pilot runs with DEBUG=False, so nothing in that
 # group is imported at runtime.
-RUN poetry config virtualenvs.create false \
-    && poetry config installer.modern-installation false \
-    && poetry install --no-root --only main \
-    && rm -rf /root/.cache/pypoetry /root/.cache/pip
+RUN /opt/poetry/bin/poetry config virtualenvs.create false \
+    && /opt/poetry/bin/poetry config installer.modern-installation false \
+    && /opt/poetry/bin/poetry install --no-root --only main \
+    && rm -rf /root/.cache/pypoetry /root/.cache/pip \
+    && python -c "import django; print('django into system site-packages:', django.__file__)"
+
+# pyyaml is a dependency of scinet-research-environment (below) but only a
+# dev-group transitive of physionet-build, so it is absent from an
+# --only main install. Pinned to the version already in poetry.lock to avoid
+# introducing a second pyyaml into the dependency picture.
+RUN pip install --no-cache-dir "pyyaml==6.0.1"
+
+# Optional local packages, installed from files because the SciNet VM has no
+# egress. In practice this is scinet-research-environment, the Slurm
+# research-environment app, built by deploy/scinet/build-wheels.sh; it is
+# deliberately not in pyproject.toml since only this deployment uses it.
+#
+# The directory lives under docker/ rather than deploy/ because .dockerignore
+# excludes deploy/ entirely and also any directory named "wheels".
+# The directory is committed but its contents are not, so an empty drop is
+# normal: the build then produces an image without scinet_environment, which
+# is correct as long as ENABLE_LOCAL_RESEARCH_ENVIRONMENTS stays off.
+# --no-index keeps this reproducible and offline-identical.
+COPY docker/scinet-wheels /tmp/wheels
+RUN set -eu; \
+    pkgs="$(find /tmp/wheels -maxdepth 1 -type f \( -name '*.whl' -o -name '*.tar.gz' \) -print)"; \
+    if [ -n "$pkgs" ]; then \
+        echo "installing local packages:"; echo "$pkgs"; \
+        pip install --no-cache-dir --no-index --find-links /tmp/wheels $pkgs; \
+    else \
+        echo "no local packages in docker/scinet-wheels, skipping"; \
+    fi; \
+    rm -rf /tmp/wheels
 
 # uWSGI JSON logging plugin. Not loaded by docker/uwsgi-scinet.ini, but built
 # and shipped so that docker/uwsgi.ini (which references the .so path) stays
