@@ -851,20 +851,27 @@ did not install. Those bundles land in `out/updates/code-<portal-sha>/`.
 Two, built against the same base `hdn-portal:3cf54074` and deliberately kept
 apart so that what each one changes is obvious from its contents.
 
-#### Staging — `out/updates/2527956/` (92 KB)
+#### Staging — `out/updates/6bce503/` (92 KB)
 
-`scinet-research-environment` commit `2527956` (`vm-pilot` head), which
+`scinet-research-environment` commit `6bce503` (`vm-pilot` head), which
 carries the login-node broker transport, the Django proxy view, and the fix
 for the dashboard 500s described below, plus the `SCINET_*` passthrough fix.
 
 ```
-0d974aae8aea91f4ea8b45139c3ff81de4c5f134ab24b11d57f0e120a27e449f  Containerfile
-d2bbccf4f44d10d0b79c831d689218794e31cae5ad6d54e330d17927289eef5b  MANIFEST
-aeb5888c4190685d2dcad0de623d2695c74eaaab03c525ef9adb23aeb84b59d2  physionet-code-6859a809.tar.gz
-81bffde396411ef322703cca896de53b5393c4547535f5c9653c95ca98b02619  wheels/scinet_research_environment-0.1.0-py3-none-any.whl
+178b2b52e6a2beae44b13fd6aab8fd659bf23ef99776db3a309c3723b66c51e7  Containerfile
+74e3d171200bbe676952df0c6da8bf576d80484c7fef4f9abc3b2659c41b0a21  MANIFEST
+4d67b29c1e139610ed7eb95984d8a122a25ea77cef12d71d4116d0c04f473978  physionet-code-f62cc35c.tar.gz
+c03fa8ab0bac0d03ec0bc7224fd86d4998364b07f145bd2a1b95f595ddffa216  wheels/scinet_research_environment-0.1.0-py3-none-any.whl
 ```
 
 For the **localhost-only staging portal, not production.**
+
+> A bundle quotes its package commit's subject line in `MANIFEST` and in the
+> generated `Containerfile`, so a bundle is only as publishable as that commit
+> message. When history is rewritten to change a message, the bundle has to be
+> rebuilt and the old directory deleted -- the wheel alone is not the whole
+> artefact. This one replaces a build from a since-squashed commit for exactly
+> that reason.
 
 #### Production — `out/updates/code-7eb6425c/` (32 KB)
 
