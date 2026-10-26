@@ -176,6 +176,31 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'physionet.wsgi.application'
 
+# Reverse proxy / TLS termination
+#
+# CSRF_TRUSTED_ORIGINS: comma-separated list of scheme-qualified origins that
+# Django should accept as the Origin/Referer of an unsafe (POST etc.) request.
+# Required by Django 4.x whenever TLS is terminated by an upstream proxy that
+# does not tell us the request was https, because the Origin the browser sends
+# ("https://host") then no longer matches the scheme Django infers ("http").
+# Example: CSRF_TRUSTED_ORIGINS=https://example.org,https://www.example.org
+CSRF_TRUSTED_ORIGINS = [
+    origin.strip() for origin in config('CSRF_TRUSTED_ORIGINS', default='').split(',') if origin.strip()
+]
+
+# SECURE_PROXY_SSL_HEADER_NAME/_VALUE: when a trusted proxy in front of us
+# terminates TLS and forwards plain HTTP, set these so request.is_secure() and
+# request.build_absolute_uri() reflect the scheme the *client* used. Only set
+# this when the proxy always overwrites the header on inbound requests;
+# otherwise a client can forge it. Unset by default.
+# Example: SECURE_PROXY_SSL_HEADER_NAME=HTTP_X_FORWARDED_PROTO
+_secure_proxy_ssl_header_name = config('SECURE_PROXY_SSL_HEADER_NAME', default='')
+if _secure_proxy_ssl_header_name:
+    SECURE_PROXY_SSL_HEADER = (
+        _secure_proxy_ssl_header_name,
+        config('SECURE_PROXY_SSL_HEADER_VALUE', default='https'),
+    )
+
 # Session management
 
 SESSION_COOKIE_SECURE = config('SESSION_COOKIE_SECURE', default=True, cast=bool)

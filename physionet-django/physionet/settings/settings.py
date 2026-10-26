@@ -34,12 +34,25 @@ if DEBUG:
             return True
 
 # When ready, use the following:
-EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend' if DEBUG else 'django.core.mail.backends.smtp.EmailBackend'
+# EMAIL_BACKEND lets a deployment opt out of SMTP without turning on DEBUG --
+# needed where there is no mail relay to reach at all (e.g. an air-gapped
+# host), since the smtp backend otherwise raises ConnectionRefused on any view
+# that sends mail (registration, credentialing, ...) and returns a 500.
+EMAIL_BACKEND = config(
+    'EMAIL_BACKEND',
+    default=(
+        'django.core.mail.backends.console.EmailBackend'
+        if DEBUG
+        else 'django.core.mail.backends.smtp.EmailBackend'
+    ),
+)
 EMAIL_HOST = config('EMAIL_HOST', default='localhost')
 EMAIL_PORT = config('EMAIL_PORT', default=25, cast=int)
 EMAIL_HOST_USER = config('EMAIL_HOST_USER', default='')
 EMAIL_HOST_PASSWORD = config('EMAIL_HOST_PASSWORD', default='')
 EMAIL_USE_TLS = config('EMAIL_USE_TLS', default=False, cast=bool)
+# Only used when EMAIL_BACKEND is django.core.mail.backends.filebased.EmailBackend.
+EMAIL_FILE_PATH = config('EMAIL_FILE_PATH', default=None)
 
 EMAIL_FROM_DOMAINS = ['physionet.org']
 DEFAULT_FROM_EMAIL = config('DEFAULT_FROM_EMAIL', default='PhysioNet Automated System <noreply@physionet.org>')
