@@ -175,23 +175,27 @@ if [ -z "$no_package" ]; then
     # scinet-research-environment but imports as scinet_environment. Read the
     # top-level module out of the wheel rather than guessing from the filename,
     # so the generated self-check actually checks something real.
+    # The heredoc body and its terminator must stay at column 0: a quoted
+    # heredoc is passed through verbatim, so indenting it to match the
+    # surrounding block makes python fail with IndentationError and leaves
+    # the terminator unmatched. Do not re-indent these to taste.
     pkg_module="$(run "docker run --rm -i -v $dest/wheels:/w:ro $BASE_IMAGE python - <<'PY'
-    import zipfile
-    z = zipfile.ZipFile('/w/$wheel_name')
-    names = z.namelist()
-    tl = [n for n in names if n.endswith('.dist-info/top_level.txt')]
-    if tl:
-        mods = [l.strip() for l in z.read(tl[0]).decode().splitlines() if l.strip()]
-        if mods:
-            print(mods[0]); raise SystemExit(0)
-    tops = set()
-    for n in names:
-        if '/' in n:
-            t = n.split('/')[0]
-            if not (t.endswith('.dist-info') or t.endswith('.data')):
-                tops.add(t)
-    print(sorted(tops)[0] if tops else '')
-    PY" | tr -d '\r' | grep . | head -1)"
+import zipfile
+z = zipfile.ZipFile('/w/$wheel_name')
+names = z.namelist()
+tl = [n for n in names if n.endswith('.dist-info/top_level.txt')]
+if tl:
+    mods = [l.strip() for l in z.read(tl[0]).decode().splitlines() if l.strip()]
+    if mods:
+        print(mods[0]); raise SystemExit(0)
+tops = set()
+for n in names:
+    if '/' in n:
+        t = n.split('/')[0]
+        if not (t.endswith('.dist-info') or t.endswith('.data')):
+            tops.add(t)
+print(sorted(tops)[0] if tops else '')
+PY" | tr -d '\r' | grep . | head -1)"
     [ -n "$pkg_module" ] || die "could not determine the import name from $wheel_name"
     echo "    imports as: $pkg_module"
 
@@ -205,28 +209,32 @@ if [ -z "$no_package" ]; then
     # container's stdin, python sees EOF, prints nothing, and the empty result is
     # indistinguishable from "no missing dependencies".
     echo "==> resolving dependencies against the base image"
+    # The heredoc body and its terminator must stay at column 0: a quoted
+    # heredoc is passed through verbatim, so indenting it to match the
+    # surrounding block makes python fail with IndentationError and leaves
+    # the terminator unmatched. Do not re-indent these to taste.
     missing="$(run "docker run --rm -i -v $dest/wheels:/w:ro $BASE_IMAGE python - <<'PY'
-    import zipfile, glob, sys
-    from importlib.metadata import version, PackageNotFoundError
-    from packaging.requirements import Requirement
-    whl = glob.glob('/w/*.whl')[0]
-    reqs = []
-    with zipfile.ZipFile(whl) as z:
-        meta = next(n for n in z.namelist() if n.endswith('.dist-info/METADATA'))
-        for line in z.read(meta).decode().splitlines():
-            if line.startswith('Requires-Dist:'):
-                reqs.append(line.split(':', 1)[1].strip())
-    for raw in reqs:
-        r = Requirement(raw)
-        if r.marker and not r.marker.evaluate():
-            continue
-        try:
-            have = version(r.name)
-        except PackageNotFoundError:
-            print(raw); continue
-        if not r.specifier.contains(have, prereleases=True):
-            print(raw)
-    PY" | tr -d '\r' | grep . || true)"
+import zipfile, glob, sys
+from importlib.metadata import version, PackageNotFoundError
+from packaging.requirements import Requirement
+whl = glob.glob('/w/*.whl')[0]
+reqs = []
+with zipfile.ZipFile(whl) as z:
+    meta = next(n for n in z.namelist() if n.endswith('.dist-info/METADATA'))
+    for line in z.read(meta).decode().splitlines():
+        if line.startswith('Requires-Dist:'):
+            reqs.append(line.split(':', 1)[1].strip())
+for raw in reqs:
+    r = Requirement(raw)
+    if r.marker and not r.marker.evaluate():
+        continue
+    try:
+        have = version(r.name)
+    except PackageNotFoundError:
+        print(raw); continue
+    if not r.specifier.contains(have, prereleases=True):
+        print(raw)
+PY" | tr -d '\r' | grep . || true)"
 
     if [ -n "$missing" ]; then
         echo "$missing" | sed 's/^/    missing: /'
