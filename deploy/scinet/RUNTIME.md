@@ -246,8 +246,13 @@ units.
 > `static/custom/css/home.css` are gitignored and generated at deploy time
 > from the theme colour variables (`PRIMARY`, `DARK`, …). Skip it and the site
 > renders with no Bootstrap CSS. `scinet-init.sh` already orders them
-> correctly. Verified: 6056 static files collected, and
-> `/static/bootstrap/css/bootstrap.css` returns 200 with 164 633 bytes.
+> correctly. Verified: 6056 static files collected without the theme overlay,
+> 6057 with it, 6058 with the research-environment flag also on (that one adds
+> the Slurm app's own `workbench.css`). `/static/bootstrap/css/bootstrap.css`
+> returns 200 with 164 633 bytes on the upstream colours and 164 668 bytes on
+> the HealthDataNexus ones -- the latter is byte-for-byte what
+> healthdatanexus.ai serves, which is the check that the colour variables
+> really did reach `compilestatic`.
 
 ### 2.6 One-off: create an administrator
 
@@ -853,29 +858,28 @@ did not install. Those bundles land in `out/updates/code-<portal-sha>/`.
 Two, built against the same base `hdn-portal:3cf54074` and deliberately kept
 apart so that what each one changes is obvious from its contents.
 
-#### Staging — `out/updates/6bce503/` (92 KB)
+#### Staging — `out/updates/69fcce8/` (164 KB)
 
-`scinet-research-environment` commit `6bce503` (`vm-pilot` head), which
-carries the login-node broker transport, the Django proxy view, and the fix
-for the dashboard 500s described below, plus the `SCINET_*` passthrough fix.
+`scinet-research-environment` commit `69fcce8` ("views: exempt the proxy view
+from Django CSRF, keep the origin check"), plus the same portal overlay as the
+production bundle, so staging is production plus the package.
 
 ```
-a3b691b2bd2d2b62e8d5b5af8564b811c7e5639895909675f7fe2e0002c5f4aa  Containerfile
-d2318bc4d6767204d9e1d37aca76fd3dd738026711ba76a4b19aecba5017b056  MANIFEST
-d6a169021708a4c61815030cfc43bcca761b1155930eea09642d0a73c47fb6a9  physionet-code-a48a06a4.tar.gz
-c03fa8ab0bac0d03ec0bc7224fd86d4998364b07f145bd2a1b95f595ddffa216  wheels/scinet_research_environment-0.1.0-py3-none-any.whl
+671bac3c3662e0c1cf0dd33637d1edee183ddb9aa3b03fa70f218c20788f9300  Containerfile
+97540b11c79fda53b1a4df97b032ef2fe5bb4627e6b3090116568e2652147226  MANIFEST
+171b4d7d5e1a59fbfb430555ff2ce220641d5b76e0d32114494340b4f736457e  physionet-code-d39f2f34.tar.gz
+a27fb5dd18c9044c62020bed05cff16fd9e1b736938295cd52f4b469157c07f7  wheels/scinet_research_environment-0.1.0-py3-none-any.whl
 ```
 
-Its overlay also carries the uWSGI `buffer-size` fix below.
+For the **localhost-only staging portal, not production.** Pinned to that
+commit, not to `vm-pilot`, which had already moved on to `e03cc16`.
 
-For the **localhost-only staging portal, not production.**
-
-> A bundle quotes its package commit's subject line in `MANIFEST` and in the
-> generated `Containerfile`, so a bundle is only as publishable as that commit
-> message. When history is rewritten to change a message, the bundle has to be
-> rebuilt and the old directory deleted -- the wheel alone is not the whole
-> artefact. This one replaces a build from a since-squashed commit for exactly
-> that reason.
+Verified: checksums; the CSRF change is present in the wheel
+(`@csrf_exempt` on `workbench_proxy`, with `_reject_cross_origin` kept, so the
+origin check survives while the token requirement is dropped); and with the
+flag on, `/workbench/` and `/workbench/create/` are both 200, the theme is
+served, the footer has no `href="None"`, a 16 KB Cookie header is 200, and the
+web log has no tracebacks.
 
 #### Production — `out/updates/code-38b290da/` (104 KB)
 
@@ -909,12 +913,15 @@ needs no variable.
 It supersedes two earlier bundles, both of which were partial:
 
 - `code-a48a06a4` — the 502 fix plus cookie/HSTS, no theme and no footer fix.
-  **Kept on disk** because it was released separately, ahead of branding, as
-  the minimal fix for a live fault; it is still safe to apply and is the right
-  choice if only the 502 matters.
-- `code-14f35958` — theme plus the above, but built before the footer fix, so
-  it would have shipped the six `href="None"` links. **Deleted**, since a
-  superseded bundle on disk is something to apply by mistake.
+  Released separately and ahead of branding as the minimal fix for a live
+  fault; **deleted** now that this bundle is approved and supersedes it.
+- `code-14f35958` and `code-791123d3` — theme plus the above, but built before
+  the footer fix, so they would have shipped the six `href="None"` links.
+  **Deleted.**
+
+Nothing superseded is kept on disk: a stale bundle beside a current one is the
+thing most likely to be applied by mistake, and it has already happened once
+in this workstream (a bundle that silently did not upgrade its package).
 
 #### Applying either
 
@@ -1098,7 +1105,7 @@ tables in §9 and §10.
 
 | Check | Result |
 |---|---|
-| `scinet-init.sh all` (migrate, compilestatic, collectstatic) | exit 0, 6056 static files (6057 with the theme overlay) |
+| `scinet-init.sh all` (migrate, compilestatic, collectstatic) | exit 0; 6056 static files, 6057 with the theme overlay, 6058 with the Slurm flag also on |
 | `loaddemo` | exit 0, 1688 objects + 49 MB media |
 | `createsuperuser` + `is_superuser` grant | `is_staff True is_superuser True` |
 | db / web / worker / nginx running | all `true` |
@@ -1106,7 +1113,7 @@ tables in §9 and §10.
 | `GET /` | 200, 18 592 B |
 | `GET /login/` | 200, 11 245 B |
 | `GET /admin/login/` | 200 |
-| `GET /static/bootstrap/css/bootstrap.css` | 200, 164 633 B (proves compilestatic ran) |
+| `GET /static/bootstrap/css/bootstrap.css` | 200; 164 633 B on upstream colours, 164 668 B on the HDN ones — identical to what healthdatanexus.ai serves (proves compilestatic ran *and* that the colour vars reached it) |
 | `GET /static/images/physionet-logo.svg` | 200 |
 | `GET /users/rgmark/profile-photo/` | 200, 83 665 B JPEG (proves X-Accel-Redirect) |
 | `GET /content/demoecg/get-zip/10.5.24/` | 200, 1 600 385 B zip (proves media X-Accel + `Content-Disposition`) |
