@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/1.11/ref/settings/
 """
 
 import fcntl
+import json
 import logging.config
 import os
 import sys
@@ -166,6 +167,7 @@ TEMPLATES = [
                 'physionet.context_processors.platform_config',
                 'sso.context_processors.sso_enabled',
                 'physionet.context_processors.cloud_research_environments_config',
+                'physionet.context_processors.local_research_environments_config',
                 'physionet.context_processors.homepage_config',
                 'physionet.context_processors.unread_notification_count'
             ],
@@ -771,6 +773,57 @@ if ENABLE_CLOUD_RESEARCH_ENVIRONMENTS:
     # Client-side poll interval (ms) for live status updates on the research environments page.
     RESEARCH_ENVIRONMENTS_POLL_INTERVAL_MS = config('RESEARCH_ENVIRONMENTS_POLL_INTERVAL_MS', default=30000, cast=int)
     INSTALLED_APPS.append('environment.apps.EnvironmentConfig')
+
+
+# Local (Slurm/HPC) research environment integration
+# See: the scinet-research-environment package, Django app `scinet_environment`.
+#
+# This is the on-premise alternative to ENABLE_CLOUD_RESEARCH_ENVIRONMENTS
+# above: instead of calling the GCP research-environment API it submits Slurm
+# jobs. The two are independent flags rather than one backend selector, so
+# that a deployment can run neither (the default), or be migrated one at a
+# time. Turning both on would show two workbench entries in the navigation,
+# which is almost certainly a misconfiguration.
+#
+# The app is an optional dependency: it is not in pyproject.toml, because only
+# the SciNet deployment installs it. Keep this flag off wherever it is absent
+# or Django will fail to start with ModuleNotFoundError.
+ENABLE_LOCAL_RESEARCH_ENVIRONMENTS = config('ENABLE_LOCAL_RESEARCH_ENVIRONMENTS', default=False, cast=bool)
+
+if ENABLE_LOCAL_RESEARCH_ENVIRONMENTS:
+    INSTALLED_APPS.append('scinet_environment.apps.ScinetEnvironmentConfig')
+
+    # scinet_environment reads each of these as
+    # getattr(settings, '<NAME>', '<its own default>'), so only define the
+    # ones the operator actually set and let the package's defaults stand
+    # otherwise. Defining one as an empty string would override a good
+    # default with nothing.
+    for _scinet_setting in (
+        'SCINET_SLURM_ACCOUNT',
+        'SCINET_PARTITION',
+        'SCINET_DEFAULT_WALLTIME',
+        'SCINET_MAX_WALLTIME',
+        'SCINET_PROJECT_ROOT',
+        'SCINET_DATASETS_DIR',
+        'SCINET_USERS_DIR',
+        'SCINET_SESSIONS_DIR',
+    ):
+        _scinet_value = config(_scinet_setting, default='')
+        if _scinet_value:
+            globals()[_scinet_setting] = _scinet_value
+
+    # SCINET_MODULES maps workbench type -> environment module to load, e.g.
+    # {"jupyter": "jupyterlab-apps/1.0"}. A dict, so it travels as JSON.
+    _scinet_modules = config('SCINET_MODULES', default='')
+    if _scinet_modules:
+        try:
+            SCINET_MODULES = json.loads(_scinet_modules)
+        except ValueError as exc:
+            raise ImproperlyConfigured(
+                f'SCINET_MODULES must be a JSON object mapping workbench type to module name: {exc}'
+            )
+        if not isinstance(SCINET_MODULES, dict):
+            raise ImproperlyConfigured('SCINET_MODULES must be a JSON object, not a list or scalar.')
 
 
 SITE_NAME = config('SITE_NAME')

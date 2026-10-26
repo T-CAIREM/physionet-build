@@ -37,6 +37,19 @@ def cloud_research_environments_config(request):
     }
 
 
+def local_research_environments_config(request):
+    """Expose the Slurm/HPC research-environment flag to templates.
+
+    getattr rather than a direct attribute read so that a settings module
+    predating the flag still renders.
+    """
+    return {
+        "ENABLE_LOCAL_RESEARCH_ENVIRONMENTS": getattr(
+            settings, "ENABLE_LOCAL_RESEARCH_ENVIRONMENTS", False
+        ),
+    }
+
+
 def homepage_config(request):
     front_page_buttons = FrontPageButton.objects.all()
     return {

@@ -96,6 +96,14 @@ if settings.ENABLE_SSO:
 if settings.ENABLE_CLOUD_RESEARCH_ENVIRONMENTS:
     urlpatterns.append(path('environments/', include('environment.urls')))
 
+# Slurm/HPC research environments (scinet-research-environment). Mounted at
+# /workbench/ to keep it distinct from the GCP app's /environments/, so that
+# both can be routed during a migration. The app declares
+# app_name = 'scinet_environment', so its URLs are namespaced:
+# {% url 'scinet_environment:local_research_environments' %}
+if getattr(settings, 'ENABLE_LOCAL_RESEARCH_ENVIRONMENTS', False):
+    urlpatterns.append(path('workbench/', include('scinet_environment.urls')))
+
 if settings.DEBUG:
     import debug_toolbar
 
