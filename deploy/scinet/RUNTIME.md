@@ -858,11 +858,13 @@ carries the login-node broker transport, the Django proxy view, and the fix
 for the dashboard 500s described below, plus the `SCINET_*` passthrough fix.
 
 ```
-178b2b52e6a2beae44b13fd6aab8fd659bf23ef99776db3a309c3723b66c51e7  Containerfile
-74e3d171200bbe676952df0c6da8bf576d80484c7fef4f9abc3b2659c41b0a21  MANIFEST
-4d67b29c1e139610ed7eb95984d8a122a25ea77cef12d71d4116d0c04f473978  physionet-code-f62cc35c.tar.gz
+a3b691b2bd2d2b62e8d5b5af8564b811c7e5639895909675f7fe2e0002c5f4aa  Containerfile
+d2318bc4d6767204d9e1d37aca76fd3dd738026711ba76a4b19aecba5017b056  MANIFEST
+d6a169021708a4c61815030cfc43bcca761b1155930eea09642d0a73c47fb6a9  physionet-code-a48a06a4.tar.gz
 c03fa8ab0bac0d03ec0bc7224fd86d4998364b07f145bd2a1b95f595ddffa216  wheels/scinet_research_environment-0.1.0-py3-none-any.whl
 ```
+
+Its overlay also carries the uWSGI `buffer-size` fix below.
 
 For the **localhost-only staging portal, not production.**
 
@@ -873,36 +875,37 @@ For the **localhost-only staging portal, not production.**
 > artefact. This one replaces a build from a since-squashed commit for exactly
 > that reason.
 
-#### Production — `out/updates/code-7eb6425c/` (32 KB)
+#### Production — `out/updates/code-a48a06a4/` (32 KB)
 
 Code only: no package is installed or upgraded, so the research-environment
-flag stays off and nothing about workbenches changes.
+flag stays off and nothing about workbenches changes. Supersedes
+`code-7eb6425c`, which is deleted.
 
 ```
-c94cc2e1b3a300302d35cc61fcdd190cf81c74a97ec6e1af6b9d31f90c281f08  Containerfile
-130861827252f7d7ea9f4285df3307c72812768800a889babd6d77cd1cd75447  MANIFEST
-29e56cbb07fa8a7f195faaf2d3d4ee00101732bd1d2028627ca8f0be925ea072  physionet-code-7eb6425c.tar.gz
+f8478c45c2cce7070cb4c315e6bae1478555a0c4ff59568da5e2f92eda78305d  Containerfile
+8903a696ec69041b9d5feacca94c7ffe45b3d4b1d19212d032e9fac425a701b7  MANIFEST
+d6a169021708a4c61815030cfc43bcca761b1155930eea09642d0a73c47fb6a9  physionet-code-a48a06a4.tar.gz
 ```
 
-**What it changes, and nothing else:** one file,
-`physionet-django/physionet/settings/base.py`.
+**What it changes, and nothing else:** two files.
 
-- `csrftoken` is now sent with `Secure` (`CSRF_COOKIE_SECURE`, defaulting to
-  `SESSION_COOKIE_SECURE`, which is already `True`)
-- `Strict-Transport-Security: max-age=300` is sent, with no
-  `includeSubDomains` and no `preload` (`SECURE_HSTS_SECONDS=300`)
-- it also carries the `SCINET_*` passthrough fix, which is **inert** while
+`docker/uwsgi-scinet.ini` — `buffer-size = 65535`, which fixes 502s on the
+live site (see below). Takes effect on a web restart; the image's `CMD` reads
+this path.
+
+`physionet-django/physionet/settings/base.py` —
+
+- `csrftoken` is sent with `Secure` (`CSRF_COOKIE_SECURE`, defaulting to
+  `SESSION_COOKIE_SECURE`, already `True`)
+- `Strict-Transport-Security: max-age=300`, no `includeSubDomains`, no
+  `preload` (`SECURE_HSTS_SECONDS=300`)
+- the `SCINET_*` passthrough fix, **inert** while
   `ENABLE_LOCAL_RESEARCH_ENVIRONMENTS=False`: with the flag off nothing is
-  forwarded and no `SCINET_*` setting is defined at all
+  forwarded and no `SCINET_*` setting is defined
 
 The env file needs `CSRF_COOKIE_SECURE=True` and `SECURE_HSTS_SECONDS=300`
-added; both default safely, so the bundle alone changes no behaviour until
-they are set. Rolling back is the old tag, or dropping those two variables.
-
-Verified: builds with `docker build --network none`, its byte-compile check
-passes, and on the result `CSRF_COOKIE_SECURE`/`SESSION_COOKIE_SECURE` are
-`True`, HSTS is 300 with both flags off, the scinet app is absent from
-`INSTALLED_APPS`, and the package is untouched.
+added to activate the cookie/HSTS half; the `buffer-size` fix needs nothing.
+No init re-run is required. Rolling back is the old tag.
 
 #### Applying either
 
@@ -929,6 +932,60 @@ editing the tag back and restarting, with no transfer.
 Note that two commits with identical code still produce different wheel
 checksums, because `SOURCE_DATE_EPOCH` is the commit's own timestamp. The
 guarantee is one bundle per commit, not one per content.
+
+#### Large request headers: uWSGI buffer-size and the nginx header buffers
+
+The live site returned 502 to real browsers. uWSGI's default `buffer-size` is
+4096 and `docker/uwsgi-scinet.ini` never set it, so a request block larger
+than that was refused and the connection dropped:
+
+```
+hdn-portal-web:   invalid request block size: 7866 (max 4096)...skip
+hdn-portal-nginx: recv() failed (104: Connection reset by peer) while reading
+                  response header from upstream
+```
+
+This is the normal case on this host rather than an edge case. The site is
+under `*.utoronto.ca`, so a browser sends it the cookies accumulated from
+every other UofT site, and the Cookie header alone routinely passes 4 KB.
+Every page failed for anyone in that state while a fresh browser worked, which
+is what made it look intermittent.
+
+**Two settings have to move together**, and raising only one leaves the fault
+in place in a different form:
+
+| where | setting | why |
+|---|---|---|
+| `docker/uwsgi-scinet.ini` | `buffer-size = 65535` | the whole request block — request line, headers and uwsgi vars — must fit. 65535 is the ceiling, not a guess: the uwsgi protocol carries this length in a 16-bit field. Allocated per worker, so 2 workers × 2 threads costs a few hundred KB at worst. |
+| nginx (vm-deploy's template) | `large_client_header_buffers 4 32k` | the **per-buffer size** is the binding limit, not the count: a browser sends all cookies as one `Cookie` line, a single header line must fit in a single buffer, and at the default `8k` nginx rejects a bigger Cookie line with **400** before uWSGI ever sees it. |
+
+nginx accepting a header that uWSGI then refuses is exactly the 502 above, so
+if only nginx is raised the symptom does not change.
+
+**Blast radius, derived from the measured logs:** uWSGI logged a request block
+of 8451 bytes for an 8038-byte Cookie header, so the non-cookie part is ~413
+bytes. Against the 4096 limit, any browser carrying more than roughly **3.6 KB
+of cookies** got a 502 on every page — lower than the 7866-byte report alone
+suggests.
+
+Verified on the build host over the full nginx → uWSGI path:
+
+| Cookie header | base image `3cf54074` | with the fix |
+|---|---|---|
+| ~1 KB | 200 | 200 |
+| ~4 KB | — | 200 |
+| ~8 KB | **502** (`invalid request block size: 8451 (max 4096)`) | 200 |
+| ~16 KB | **502** (`invalid request block size: 16424 (max 4096)`) | 200 |
+| ~30 KB | — | 200 |
+
+With the fix there are no `invalid request block size` entries and no upstream
+connection resets, and a `POST /login/` carrying ~16 KB of cookies reaches
+Django. The overlay lands where the image's `CMD` reads it
+(`/code/docker/uwsgi-scinet.ini`, `buffer-size = 65535`).
+
+> `docker/uwsgi.ini`, which builds the **GCP** image, has the same missing
+> setting and was deliberately left alone here. GKE is exposed to the same
+> failure wherever request headers get large; worth fixing on its own change.
 
 #### Verified: the broker being down degrades instead of failing
 
@@ -1063,6 +1120,7 @@ tables in §9 and §10.
 | `build-update-bundle.sh` reproducibility | two consecutive runs of the same ref give an identical wheel sha256 |
 | every `SCINET_*` field reaches the package config | 10/10 with correct Python types (list/int/bool/dict/str); bad input raises a named `ImproperlyConfigured`; flag off forwards nothing |
 | cookie hardening | `csrftoken` + `sessionid` both `Secure`, `Strict-Transport-Security: max-age=300` (no subdomains/preload), login still 302, tokenless POST still 403 |
+| large request headers | base image 502s at ~8 KB of cookies with the production log signature; with `buffer-size = 65535` 1/4/8/16/30 KB all 200, no resets, POST reaches Django (9/9) |
 | staging bundle, broker unreachable | all workbench pages 200: banner on the dashboard, `service_available: false` from the poller, no 5xx; status JSON carries no credential and another user's session is 404 (19/19) |
 
 The RAM headroom is the comfortable result: ~430 MB against 3.6 GB leaves room
