@@ -974,13 +974,25 @@ SOURCE_CODE_REPOSITORY_LINK = config('SOURCE_CODE_REPOSITORY_LINK',
 MAX_TRAINING_REPORT_UPLOAD_SIZE = config('MAX_TRAINING_REPORT_UPLOAD_SIZE', cast=int, default=1048576)
 
 # Homepage config
-GITHUB_LINK = config('GITHUB_LINK', cast=str, default=None)
-X_LINK = config('X_LINK', cast=str, default=None)
-LINKEDIN_LINK = config('LINKEDIN_LINK', cast=str, default=None)
-FACEBOOK_LINK = config('FACEBOOK_LINK', cast=str, default=None)
+#
+# No cast=str here, deliberately. python-decouple applies the cast to the
+# *default* as well as to a value read from the environment, so
+# `config(..., cast=str, default=None)` returns the string 'None' when the
+# variable is unset -- which is truthy, so footer.html's `{% if GITHUB_LINK %}`
+# guard passed and the footer rendered six links with href="None". The cast
+# was doing nothing useful anyway: anything read from the environment or a
+# .env file is already a string. Without it an unset variable stays None,
+# which is falsy, and the guard works as written.
+#
+# An empty value (`GITHUB_LINK=` in an env file) is also falsy, so a
+# deployment can switch a single link off without this file knowing.
+GITHUB_LINK = config('GITHUB_LINK', default=None)
+X_LINK = config('X_LINK', default=None)
+LINKEDIN_LINK = config('LINKEDIN_LINK', default=None)
+FACEBOOK_LINK = config('FACEBOOK_LINK', default=None)
 
-TERMS_AND_CONDITIONS_LINK = config('TERMS_AND_CONDITIONS_LINK', cast=str, default=None)
-PRIVACY_POLICY_URL = config('PRIVACY_POLICY_URL', cast=str, default=None)
+TERMS_AND_CONDITIONS_LINK = config('TERMS_AND_CONDITIONS_LINK', default=None)
+PRIVACY_POLICY_URL = config('PRIVACY_POLICY_URL', default=None)
 
 # User model configurable settings
 MAX_EMAILS_PER_USER = config('MAX_EMAILS_PER_USER', cast=int, default=10)
