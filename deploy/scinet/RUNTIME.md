@@ -697,6 +697,21 @@ the 235 MB image. All three prerequisites are present in
    that needs to build an extension will fail. For a pure-python package the
    result is usually tens of KB.
 
+   **Resolve against the target interpreter, not the build host's.** pip picks
+   the artefact matching the Python it is running under, so running it on the
+   host can silently hand you the wrong thing — doing exactly this on beyonder
+   (Python 3.13) produced `PyYAML-6.0.1.tar.gz`, an sdist, because PyYAML
+   6.0.1 publishes no 3.13 wheel. Run pip inside the image instead and the
+   platform, interpreter and ABI all match by construction:
+
+   ```sh
+   podman run --rm -v "$PWD/wheels:/out" hdn-portal:3cf54074 \
+       pip download --no-deps -d /out <package>==<version>
+   ```
+
+   That returned the correct
+   `PyYAML-6.0.1-cp311-cp311-manylinux_2_17_x86_64...whl`.
+
 2. Transfer `./wheels` to the VM (base64, per the shared brief) — kilobytes,
    not hundreds of megabytes.
 
@@ -726,27 +741,108 @@ installing a probe wheel with `--no-index`, succeeded; the derived image had
 the new package importable and Django 4.2.30 still intact, and cost **+16 MB**
 versus the 235 MB a full re-ship would have cost.
 
-### Updating the application code
+### A ready-made update bundle
 
-Application code lives at `/code` in the image, so a code change is a new
-image. Two options:
+`~/hdn-scinet-build/portal/out/updates/` on beyonder holds a complete, tested
+example: it upgrades a VM running the **earlier** `hdn-portal:32554ef1` to the
+equivalent of `3cf54074`, which means installing the Slurm app and overlaying
+the five physionet-build files that wire it in.
 
-- **Layered**, same pattern as above, for a small patch:
+**If the VM is already running `3cf54074` this bundle is unnecessary** — that
+image contains all of it. It is here for a VM that received the earlier
+tarball, and as a worked template for the next update.
 
-  ```
-  FROM localhost/hdn-portal:3cf54074
-  COPY physionet-django/path/to/changed.py /code/physionet-django/path/to/changed.py
-  ```
+```
+out/updates/
+  Containerfile                                               1.2 KB
+  SHA256SUMS                                                  446 B
+  physionet-code-3cf54074.tar.gz                             17.0 KB
+  wheels/scinet_research_environment-0.1.0-py3-none-any.whl   40.7 KB
+  wheels/PyYAML-6.0.1-cp311-...-manylinux2014_x86_64.whl     740.0 KB
+                                                        total 820 KB
+```
 
-  Re-run the init job afterwards if the change touches migrations, static
-  files or the theme.
+```
+d2b04aac4d386b172d5b9692e2d2da8de7bfb6c387fa4f801fbf6fb2e6ba4673  wheels/PyYAML-6.0.1-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+666bb683caffb13173a704dfac761faf87c0cba13c4cc748d24c9350b6274d3e  wheels/scinet_research_environment-0.1.0-py3-none-any.whl
+98eabd585b37e915f07f28c17dc3c8654aa6f9432d8cffa42e5cc0b084ff7644  physionet-code-3cf54074.tar.gz
+177f67e00ebdbc6e3d5aebfec4e268ec805a7b8fc911d18c62d96015cf1e0cd8  Containerfile
+```
 
-- **Full rebuild** on the build host when many files change, accepting the
-  ~6 min transfer. Note that the layers are content-addressed, so a rebuilt
-  image shares unchanged layers with the one already on the VM — but
-  `podman load` of a `docker save` tarball still carries every layer, so the
-  saving is not automatic. Only a registry would dedupe on the wire, and
-  there is none here.
+**820 KB against 235 MB**: ~21 minutes of transfer saved at 0.64 MB/s, and
+that is the whole point of the mechanism.
+
+The wheel is built from the committed `vm-pilot` head
+`e07e4eafbc94e4084fcaca7a61069c862a3455f4`. That repository had uncommitted
+work in its tree when this was built, deliberately excluded — the wheel comes
+from `git archive <commit>`, never from the working tree, so what ships is
+always a named commit.
+
+Apply it on the VM:
+
+```sh
+cd /data/hdn/update          # wherever the bundle landed
+sha256sum -c SHA256SUMS
+podman build -t hdn-portal:3cf54074-u1 .
+```
+
+`podman build .` finds `Containerfile` by itself. Docker does not, and needs
+`-f Containerfile`.
+
+Then point the web, worker and init units at `hdn-portal:3cf54074-u1`,
+**re-run the init job** (the Slurm app ships two migrations and its own CSS),
+and restart. The old tag stays on disk, so rollback is editing the tag back
+and restarting — no transfer.
+
+Verified: built with `docker build --network none` from a from-scratch rebuild
+of `32554ef1`, confirmed beforehand to lack both `yaml` and the flag. The
+build asserts its own result (`import scinet_environment, yaml` plus a grep
+for the flag) so a broken layer fails the build instead of shipping. Result:
++22 MB, and on the updated image the full flag-state matrix from §9 passes —
+flag off leaves `/workbench/` at 404 with no scinet tables and an unchanged
+navigation; flag on applies both migrations, serves `/workbench/` 200 to a
+logged-in user with exactly one nav link (zero anonymous), and
+`manage.py check` reports no issues.
+
+### Application code is not pip-installable
+
+The application is not a pip package in this image — `COPY . .` puts it at
+`/code` — so application changes travel as a file overlay rather than a wheel:
+
+```
+ADD physionet-code-<sha>.tar.gz /code/
+```
+
+Build the tarball from git so it matches a commit exactly, listing the files
+that changed and letting the repo-relative paths land on `/code`:
+
+```sh
+git archive HEAD -o physionet-code-$(git rev-parse --short HEAD).tar -- \
+  $(git diff --name-only <old-sha>..HEAD | grep -v '^deploy/')
+gzip -9 physionet-code-*.tar
+```
+
+`deploy/` is filtered out because `.dockerignore` keeps it out of the image,
+so those files have no counterpart under `/code`.
+
+**Limitation:** a tar overlay can add and replace files but cannot express a
+*deletion*. If a release removes or renames a file, either add an explicit
+`RUN rm` to the Containerfile or re-push the whole image. Check with
+`git diff --diff-filter=D --name-only <old>..HEAD` before relying on an
+overlay; for this bundle it was empty.
+
+Re-run the init job after an overlay if it touches migrations, static files or
+the theme.
+
+**When to give up and re-push instead.** A full image is 235 MB, ~6 min of
+transfer. Prefer it once the overlay stops being obviously safe: a dependency
+change in `pyproject.toml`/`poetry.lock`, a file deletion or rename, a Python
+or native-library bump, or simply enough churn that reasoning about the delta
+costs more than the 6 minutes. Note that a rebuilt image shares most of its
+content-addressed layers with the one already on the VM, but `podman load` of
+a `docker save` tarball carries every layer regardless — only a registry would
+dedupe on the wire, and there is none here, so a re-push always costs the full
+235 MB.
 
 ### Build-time packages
 
@@ -800,6 +896,7 @@ tables in §9 and §10.
 | `scinet_environment` wired off by default | absent from `INSTALLED_APPS`, `/workbench/` 404, no `scinet*` tables, navigation unchanged |
 | `scinet_environment` importable in the image | `import scinet_environment, yaml` succeeds (installed, just not wired) |
 | offline layering, `docker build --network none` | probe wheel installed with `--no-index`, +16 MB, base image intact |
+| offline layering, real bundle onto a rebuilt `32554ef1` | 820 KB bundle delivers the Slurm app + wiring, +22 MB, full §9 matrix passes, `manage.py check` clean |
 
 The RAM headroom is the comfortable result: ~430 MB against 3.6 GB leaves room
 for Postgres cache growth and real upload traffic without touching the uWSGI
