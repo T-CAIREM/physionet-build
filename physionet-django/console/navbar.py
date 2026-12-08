@@ -235,4 +235,7 @@ CONSOLE_NAV_MENU = NavMenu([
     NavSubmenu(_('Monitoring'), 'datasets_monitoring', 'chart-line', [
         NavLink(_('Dataset Total Usage Time'), 'get_datasets_monitoring_data'),
     ], enabled=settings.ENABLE_CLOUD_RESEARCH_ENVIRONMENTS),
+
+    NavLink(_('Model Export Review'), 'export_review_queue', 'file-export',
+            enabled=settings.ENABLE_CLOUD_RESEARCH_ENVIRONMENTS),
 ])
