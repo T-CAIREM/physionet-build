@@ -1228,14 +1228,14 @@ protobuf = ">=4.21.6"
 
 [[package]]
 name = "hdn-research-environment"
-version = "3.3.0rc2"
+version = "3.3.0rc3"
 description = "A Django app for supporting cloud-native research environments"
 optional = false
 python-versions = ">=3.10"
 groups = ["main"]
 files = [
-    {file = "hdn_research_environment-3.3.0rc2-py3-none-any.whl", hash = "sha256:0452ee9dad57f4a7e7c9f03a9a452aed0541a082096e17e6f800eb3991397042"},
-    {file = "hdn_research_environment-3.3.0rc2.tar.gz", hash = "sha256:30c180a5bafc43d2e99b63e78ac42c0dce1d6d38ea410e2eed1d3980cb08fd09"},
+    {file = "hdn_research_environment-3.3.0rc3-py3-none-any.whl", hash = "sha256:29e5b5b1c9a4f2778a503862aa062dd781e60e932620fcc1006c1c30fa566794"},
+    {file = "hdn_research_environment-3.3.0rc3.tar.gz", hash = "sha256:39f7c206f66753b767e9c1b47e9858325387acd5440b503d6a9de167560bacc3"},
 ]
 
 [package.dependencies]
@@ -2929,4 +2929,4 @@ files = [
 [metadata]
 lock-version = "2.1"
 python-versions = "^3.11"
-content-hash = "786aac499bdf6c7929b8dabf6d9cf748ad31d9e0ccafa8b5098455e519325644"
+content-hash = "9fac82d50d83d7bb0ec5622c615b9d8f410a0edc2b6dd551a832f8b21a8ac6a1"
