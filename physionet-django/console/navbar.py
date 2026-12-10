@@ -236,6 +236,6 @@ CONSOLE_NAV_MENU = NavMenu([
         NavLink(_('Dataset Total Usage Time'), 'get_datasets_monitoring_data'),
     ], enabled=settings.ENABLE_CLOUD_RESEARCH_ENVIRONMENTS),
 
-    NavLink(_('Model Export Review'), 'export_review_queue', 'file-export',
+    NavLink(_('File Export Review'), 'export_review_queue', 'file-export',
             enabled=settings.ENABLE_CLOUD_RESEARCH_ENVIRONMENTS),
 ])
