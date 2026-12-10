@@ -600,9 +600,9 @@ grpcio==1.83.0 ; python_version >= "3.11" and python_version < "4.0" \
     --hash=sha256:f5e822a7e7d03282f6ad225e710493c48b9057a353358344a5f7c42b2b37618d \
     --hash=sha256:f5f410d7c2903eabb34789dfd6342eef04af1ad459943936b7e09a9f5bd417b9 \
     --hash=sha256:fba099b716e73512d61b97f71ea3c31a72abb36904036e316bf4dd148ca8dcc8
-hdn-research-environment==3.4.1 ; python_version >= "3.11" and python_version < "4.0" \
-    --hash=sha256:ab2d64f565cf3366086ff1c936a89be569a0c449764d7f86097e15246ca60d6a \
-    --hash=sha256:c429f5a56b129df1a9ab25481b290fddd5e001b9c50faa7fcd02cbcbbc38cde9
+hdn-research-environment==3.4.2 ; python_version >= "3.11" and python_version < "4.0" \
+    --hash=sha256:c4c0b9f1642a77b2078151f3c88116cc9a5a9bff4f939a6b7763a01d0903a263 \
+    --hash=sha256:c9f425b593774c293282e09164babb522cc450d080872fbfd5b19fc1d2b2ba6b
 html2text==2018.1.9 ; python_version >= "3.11" and python_version < "4.0" \
     --hash=sha256:490db40fe5b2cd79c461cf56be4d39eb8ca68191ae41ba3ba79f6cb05b7dd662 \
     --hash=sha256:627514fb30e7566b37be6900df26c2c78a030cc9e6211bda604d8181233bcdd4
